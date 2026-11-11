@@ -1,0 +1,79 @@
+@startuml
+autonumber
+skinparam roundcorner 8
+skinparam shadowing false
+skinparam BoxPadding 10
+skinparam ParticipantPadding 10
+
+title Transmitter Node - Dual-Core FreeRTOS Pipeline & Data Routing
+
+box "Host & Receiver Peripherals" #LightGray
+  participant "Host PC\n(OpenCV Vision)" as PC
+  participant "Receiver Node\n(UART2 Link)" as RxNode
+end box
+
+box "Core 0 Task: Comms Pipeline (~50 Hz)" #LightBlue
+  participant "HostLink" as Host
+  participant "ReceiverLink" as RxLink
+end box
+
+box "Thread Synchronization" #LightYellow
+  participant "Mutex: xDataMutex" as Mutex
+  participant "Shared States\n(TxSensors, RxData, HostCmd)" as SharedState
+end box
+
+box "Core 1 Task: High-Speed Kinematics (100 Hz)" #LightGreen
+  participant "SensorsService\n(MPU6050 + TOF400C)" as Sensors
+  participant "MotionService\n(Servos, Laser, Buzzer)" as Motion
+end box
+
+== Initialization Phase ==
+[-> Sensors: init() (Wire I2C, MPU6050 config, VL53L1X start continuous)
+[-> RxLink: init() (Serial2 115200 on GPIO 16/17)
+[-> Host: init() (Serial0 115200 on USB)
+[-> Motion: init() (LEDC PWM for Pan/Tilt, GPIO Output for Laser & Buzzer)
+
+== Runtime Loop ==
+
+par Core 0 Task: Comms (every 20ms)
+    Host -> Host: readHostCommand(incomingHostCmd)
+    opt New Vision Lock / Offsets
+        Host -> Mutex: xSemaphoreTake(xDataMutex, 5ms)
+        Host -> SharedState: Update sharedHostCmd
+        Host -> Mutex: xSemaphoreGive(xDataMutex)
+    end
+
+    RxLink -> RxLink: readReceiverData(incomingRxData)
+    opt Inbound Receiver IMU / Battery / Strike
+        RxLink -> Mutex: xSemaphoreTake(xDataMutex, 5ms)
+        RxLink -> SharedState: Update sharedRxData
+        RxLink -> Mutex: xSemaphoreGive(xDataMutex)
+    end
+
+    Host -> Mutex: xSemaphoreTake(xDataMutex, 10ms)
+    Host -> SharedState: Read sharedTxSensors & sharedRxData
+    Host -> PC: sendTelemetryToHost(txSensors, rxSensors, currentPan, currentTilt)
+    Host -> Mutex: xSemaphoreGive(xDataMutex)
+
+else Core 1 Task: Kinematics & Sensors (every 10ms)
+    Sensors -> Sensors: update() [MPU6050 pitch/roll + TOF400C distance]
+    
+    Sensors -> Mutex: xSemaphoreTake(xDataMutex, 5ms)
+    Sensors -> SharedState: Update sharedTxSensors
+    SharedState -> Motion: Read sharedHostCmd (Vision offsets & lock status)
+    
+    alt Target Detected by OpenCV
+        Motion -> Motion: setTarget(computed_angle, 90° + localTx.pitch)
+        Motion -> Motion: setLaserState(true)
+    else Search / No Target
+        Motion -> Motion: setLaserState(false)
+    end
+    
+    Sensors -> RxLink: sendCommandToReceiver(TrackingTargetCommand)
+    note right of Sensors: Transmit raw dist, horizontal dist,\nand target pan angle to Receiver
+    Sensors -> Mutex: xSemaphoreGive(xDataMutex)
+
+    Motion -> Motion: update() [Lerp servo PWM interpolation]
+end
+
+@enduml
