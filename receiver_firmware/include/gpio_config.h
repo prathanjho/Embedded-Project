@@ -13,7 +13,7 @@
 #define PIN_BTN_DOWN            33
 #define PIN_BTN_LEFT            25
 #define PIN_BTN_RIGHT           26
-#define PIN_BTN_ENTER           89
+#define PIN_BTN_ENTER           28
 #define PIN_BTN_CANCEL          14
 
 // Servos & Audio
