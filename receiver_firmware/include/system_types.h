@@ -21,8 +21,12 @@ enum SettingItem {
 };
 
 enum UnitSystem {
-    UNIT_METRIC,
-    UNIT_IMPERIAL
+    UNIT_MM,
+    UNIT_CM,
+    UNIT_M,
+    UNIT_INCH,
+    UNIT_FT,
+    UNIT_COUNT
 };
 
 enum ButtonEvent {
@@ -58,6 +62,7 @@ struct LocalSensorsData {
 
 struct ReceiverConfig {
     bool sound_enabled;
+    uint8_t volume;            // 0-10
     UnitSystem unit_system;
     char wifi_ssid[32];
     char wifi_pass[32];

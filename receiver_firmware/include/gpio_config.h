@@ -9,17 +9,17 @@
 #define SCREEN_HEIGHT           64
 
 // Navigation Buttons
-#define PIN_BTN_UP              32
-#define PIN_BTN_DOWN            33
-#define PIN_BTN_LEFT            25
-#define PIN_BTN_RIGHT           26
-#define PIN_BTN_ENTER           28
+#define PIN_BTN_LEFT            26   // ปุ่มที่ 1
+#define PIN_BTN_UP              25   // ปุ่มที่ 2
+#define PIN_BTN_DOWN            33   // ปุ่มที่ 3
+#define PIN_BTN_RIGHT           32   // ปุ่มที่ 4
+#define PIN_BTN_ENTER           13
 #define PIN_BTN_CANCEL          14
 
 // Servos & Audio
 #define PIN_SERVO_PAN           18
 #define PIN_SERVO_TILT          19
-#define PIN_BUZZER              4
+#define PIN_BUZZER              27
 
 // Analog Power & Optical Feedback
 #define PIN_BATTERY_ADC         35
