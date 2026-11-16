@@ -1,0 +1,166 @@
+@startuml
+skinparam classAttributeIconSize 0
+skinparam monochrome false
+skinparam roundcorner 8
+skinparam linetype ortho
+skinparam shadowing false
+skinparam packageStyle rectangle
+
+title Receiver Node - Software Architecture Class Diagram
+
+package "Domain Types & Enums" {
+  enum ScreenMode {
+    MODE_LOCK_POSITION
+    MODE_FREE_ROAM
+    MODE_SETTINGS
+  }
+
+  enum ViewState {
+    VIEW_DESC
+    VIEW_LIVE_DATA
+  }
+
+  enum ButtonEvent {
+    BTN_NONE
+    BTN_UP_PRESSED
+    BTN_DOWN_PRESSED
+    BTN_LEFT_PRESSED
+    BTN_RIGHT_PRESSED
+    BTN_ENTER_PRESSED
+    BTN_CANCEL_PRESSED
+  }
+
+  enum UnitSystem {
+    UNIT_METRIC
+    UNIT_IMPERIAL
+  }
+
+  class TelemetryPacket <<struct>> {
+    +raw_distance : float
+    +horizontal_distance : float
+    +target_angle : float
+    +cv_offset_x : float
+    +cv_offset_y : float
+    +is_locked : bool
+    +timestamp : uint32_t
+  }
+
+  class LocalSensorsData <<struct>> {
+    +pitch_deg : float
+    +roll_deg : float
+    +accel_x : float
+    +accel_y : float
+    +accel_z : float
+    +gyro_x : float
+    +gyro_y : float
+    +gyro_z : float
+    +battery_voltage : float
+    +laser_strike_detected : bool
+  }
+
+  class ReceiverConfig <<struct>> {
+    +sound_enabled : bool
+    +unit_system : UnitSystem
+    +wifi_ssid : char[32]
+    +wifi_pass : char[32]
+    +blynk_auth : char[34]
+    +home_pan_deg : float
+    +home_tilt_deg : float
+  }
+}
+
+package "Core 0 Services (UI & Telemetry Dispatch)" {
+  class InputManager {
+    -button_pins : uint8_t[6]
+    -button_events : ButtonEvent[6]
+    -last_debounce_time : uint32_t[6]
+    -last_button_state : bool[6]
+    +InputManager()
+    +init() : void
+    +pollEvent() : ButtonEvent
+  }
+
+  class DisplayManager {
+    -display : Adafruit_SSD1306
+    -current_mode : ScreenMode
+    -current_view : ViewState
+    -current_setting : SettingItem
+    +DisplayManager()
+    +init() : bool
+    +handleInput(event : ButtonEvent, config : ReceiverConfig&) : void
+    +render(remote : TelemetryPacket&, local : LocalSensorsData&, config : ReceiverConfig&) : void
+    -drawLockScreen(remote : TelemetryPacket&, config : ReceiverConfig&) : void
+    -drawFreeRoamScreen(remote : TelemetryPacket&, config : ReceiverConfig&) : void
+    -drawSettingsScreen(local : LocalSensorsData&, config : ReceiverConfig&) : void
+  }
+
+  class CloudSync {
+    -last_publish_ms : uint32_t
+    -blynk_connected : bool
+    +CloudSync()
+    +init(config : ReceiverConfig&) : void
+    +process(remote : TelemetryPacket&, local : LocalSensorsData&, config : ReceiverConfig&) : void
+  }
+}
+
+package "Core 1 Services (Real-Time Kinematics & I/O)" {
+  class SensorsService {
+    -data : LocalSensorsData
+    -MPU_ADDR : uint8_t
+    -last_imu_time : uint32_t
+    +SensorsService()
+    +init() : bool
+    +update() : void
+    +getLatestReadings() : LocalSensorsData
+    -updateIMU() : void
+    -updateBattery() : void
+    -updateOpticalStrike() : void
+  }
+
+  class MotionService {
+    -ch_pan : uint8_t
+    -ch_tilt : uint8_t
+    -ch_buzzer : uint8_t
+    -current_pan : float
+    -current_tilt : float
+    -target_pan : float
+    -target_tilt : float
+    -is_locked : bool
+    +MotionService()
+    +init() : void
+    +setTarget(pan_deg : float, tilt_deg : float) : void
+    +resetToHome() : void
+    +holdCurrentPosition() : void
+    +update() : void
+    +beep(freq_hz : uint16_t, duration_ms : uint16_t) : void
+    +playLockTone() : void
+    -degToDuty(deg : float) : uint32_t
+  }
+
+  class TelemetryReceiver {
+    -serialLink : HardwareSerial
+    +TelemetryReceiver()
+    +init() : void
+    +readPacket(packet : TelemetryPacket&) : bool
+    -verifyChecksum(buffer : uint8_t*, len : uint16_t, expected : uint8_t) : bool
+  }
+}
+
+' Relationships & Data Flow
+InputManager ..> ButtonEvent : generates
+DisplayManager ..> ScreenMode : state
+DisplayManager ..> ViewState : substate
+DisplayManager ..> TelemetryPacket : displays
+DisplayManager ..> LocalSensorsData : displays
+DisplayManager ..> ReceiverConfig : reads/writes
+
+CloudSync ..> TelemetryPacket : publishes
+CloudSync ..> LocalSensorsData : publishes
+
+SensorsService *-- LocalSensorsData : owns & updates
+TelemetryReceiver ..> TelemetryPacket : produces
+
+MotionService ..> LocalSensorsData : pitch compensation
+MotionService ..> TelemetryPacket : target tracking angle
+
+@enduml

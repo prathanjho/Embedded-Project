@@ -1,0 +1,77 @@
+@startuml
+autonumber
+skinparam roundcorner 8
+skinparam shadowing false
+skinparam BoxPadding 10
+skinparam ParticipantPadding 10
+
+title Receiver Node - Dual-Core FreeRTOS Pipeline & Data Exchange
+
+box "Core 0 Task: Human Interface & Network (~33 Hz)" #LightBlue
+  participant "InputManager" as Input
+  participant "DisplayManager" as Display
+  participant "CloudSync" as Cloud
+end box
+
+box "Thread Synchronization" #LightYellow
+  participant "Mutex: xDataMutex" as Mutex
+  participant "Shared States\n(Telemetry, Sensors, Config)" as SharedData
+end box
+
+box "Core 1 Task: Kinematics & I/O Loop (100 Hz)" #LightGreen
+  participant "TelemetryReceiver" as TelemetryRx
+  participant "SensorsService" as Sensors
+  participant "MotionService" as Motion
+end box
+
+== Initialization Phase ==
+[-> Input: init() (GPIO Pull-ups)
+[-> Sensors: init() (I2C MPU6050 + ADC)
+[-> Display: init() (SSD1306)
+[-> Motion: init() (LEDC PWM Attach)
+[-> TelemetryRx: init() (Serial2 115200)
+[-> Cloud: init() (WiFi Connect)
+
+== Runtime Execution Loop ==
+
+par Core 0 UI Loop (every 30ms)
+    Input -> Input: pollEvent()
+    
+    opt Mutex Granted
+        Input -> Mutex: xSemaphoreTake(xDataMutex, 10ms)
+        Mutex -> SharedData: Read Telemetry, LocalSensors & Config
+        
+        opt Button Pressed & Audio Enabled
+            Display -> Motion: beep(1200, 20)
+        end
+        
+        Display -> Display: handleInput(event, config)
+        Display -> Display: render(telemetry, localSensors, config)
+        Cloud -> Cloud: process(telemetry, localSensors, config)
+        note right of Cloud: Non-blocking Blynk push @ 4Hz
+        
+        Display -> Mutex: xSemaphoreGive(xDataMutex)
+    end
+
+else Core 1 Real-Time Kinematics Loop (every 10ms)
+    Sensors -> Sensors: update() [MPU6050 + ADC + LDR]
+    
+    TelemetryRx -> TelemetryRx: readPacket(incomingPacket)
+    
+    alt Valid Telemetry Packet Received
+        TelemetryRx -> Mutex: xSemaphoreTake(xDataMutex, 5ms)
+        TelemetryRx -> SharedData: Update sharedTelemetry & localSensors
+        TelemetryRx -> Mutex: xSemaphoreGive(xDataMutex)
+        
+        alt Target Locked (incomingPacket.is_locked == true)
+            TelemetryRx -> Motion: holdCurrentPosition()
+            note right of Motion: Freeze Pan/Tilt & sound lock tone
+        else Dynamic Tracking
+            TelemetryRx -> Motion: setTarget(target_angle, 90° + pitch_deg)
+        end
+    end
+    
+    Motion -> Motion: update() [Lerp smoothing & PWM write]
+end
+
+@enduml
