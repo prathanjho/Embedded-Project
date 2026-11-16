@@ -25,11 +25,20 @@ class CameraSource:
             if self.wireless_receiver is None:
                 return False, None
             frame = self.wireless_receiver.get_latest_frame()
-            return (frame is not None), frame
+            ok = (frame is not None)
         else:
             if self.cap is None or not self.cap.isOpened():
                 return False, None
-            return self.cap.read()
+            ok, frame = self.cap.read()
+
+        # Enforce configured resolution for consistent optical center and FOV math
+        if ok and frame is not None:
+            h, w = frame.shape[:2]
+            if w != config.FRAME_WIDTH or h != config.FRAME_HEIGHT:
+                frame = cv2.resize(frame, (config.FRAME_WIDTH, config.FRAME_HEIGHT))
+            return True, frame
+
+        return False, None
 
     def release(self):
         if self.use_wireless and self.wireless_receiver:

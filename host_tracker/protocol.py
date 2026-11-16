@@ -1,12 +1,13 @@
-# ไฟล์: host_tracker/protocol.py
 import struct
 
 class HostProtocol:
+    # Binary packet formats (Little-endian)
     CMD_FORMAT = "<BBfff??"     # Header(2B), offset_x(f), offset_y(f), angle(f), detected(?), lock(?)
-    TELEM_FORMAT = "<BBffffffB" # ตัวอย่างโครงสร้างรับค่า Telemetry (ปรับตามฝั่งบอร์ดได้)
+    TELEM_FORMAT = "<BBffffffB" # Header(2B), tx_pitch(f), tx_tof(f), rx_pitch(f), rx_bat(f), pan(f), tilt(f), strike(B)
 
     @staticmethod
     def _xor_checksum(data: bytes) -> int:
+        """Compute 8-bit XOR checksum across payload bytes."""
         chk = 0
         for b in data:
             chk ^= b
@@ -14,6 +15,7 @@ class HostProtocol:
 
     @staticmethod
     def pack_command(offset_x: float, offset_y: float, target_angle: float, detected: bool, lock: bool) -> bytes:
+        """Serialize vision command struct with header (0xAA, 0x55) and trailing XOR checksum."""
         payload = struct.pack(
             HostProtocol.CMD_FORMAT,
             0xAA, 0x55,
@@ -28,6 +30,7 @@ class HostProtocol:
 
     @staticmethod
     def unpack_telemetry(raw_bytes: bytes):
+        """Verify header (0x55, 0xAA) and XOR checksum, then unpack board telemetry into a dict."""
         expected_len = struct.calcsize(HostProtocol.TELEM_FORMAT) + 1
         if len(raw_bytes) < expected_len:
             return None
