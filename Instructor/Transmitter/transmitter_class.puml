@@ -1,0 +1,119 @@
+@startuml
+skinparam classAttributeIconSize 0
+skinparam monochrome false
+skinparam roundcorner 8
+skinparam linetype ortho
+skinparam shadowing false
+skinparam packageStyle rectangle
+
+title Transmitter Node - Software Architecture Class Diagram
+
+package "Domain Structures & Packets" {
+  class RemoteReceiverData <<struct>> {
+    +pitch_deg : float
+    +roll_deg : float
+    +battery_voltage : float
+    +laser_strike_detected : bool
+    +last_packet_time : uint32_t
+  }
+
+  class HostVisionCommand <<struct>> {
+    +cv_offset_x : float
+    +cv_offset_y : float
+    +computed_target_angle : float
+    +target_detected : bool
+    +lock_request : bool
+    +timestamp : uint32_t
+  }
+
+  class TransmitterSensorsData <<struct>> {
+    +pitch_deg : float
+    +roll_deg : float
+    +accel_x : float
+    +accel_y : float
+    +accel_z : float
+    +gyro_x : float
+    +gyro_y : float
+    +gyro_z : float
+    +tof_distance_mm : float
+    +tof_valid : bool
+  }
+
+  class TrackingTargetCommand <<struct>> {
+    +raw_distance_cm : float
+    +horizontal_distance_cm : float
+    +target_angle_deg : float
+    +cv_offset_x : float
+    +cv_offset_y : float
+    +is_locked : bool
+  }
+}
+
+package "Core 0 Services (Communication & Host Relays)" {
+  class ReceiverLink {
+    -linkSerial : HardwareSerial
+    +ReceiverLink()
+    +init() : void
+    +readReceiverData(rxData : RemoteReceiverData&) : bool
+    +sendCommandToReceiver(cmd : TrackingTargetCommand&) : void
+    -verifyChecksum(buffer : uint8_t*, len : uint16_t, expected : uint8_t) : bool
+    -computeChecksum(buffer : uint8_t*, len : uint16_t) : uint8_t
+  }
+
+  class HostLink {
+    +HostLink()
+    +init() : void
+    +readHostCommand(cmd : HostVisionCommand&) : bool
+    +sendTelemetryToHost(txSensors : TransmitterSensorsData&, rxSensors : RemoteReceiverData&, currentPan : float, currentTilt : float) : void
+    -verifyChecksum(buffer : uint8_t*, len : uint16_t, expected : uint8_t) : bool
+  }
+}
+
+package "Core 1 Services (High-Speed Sensors & Actuators)" {
+  class SensorsService {
+    -data : TransmitterSensorsData
+    -tofSensor : VL53L1X
+    -MPU_ADDR : uint8_t
+    -last_imu_time : uint32_t
+    +SensorsService()
+    +init() : bool
+    +update() : void
+    +getLatestReadings() : TransmitterSensorsData
+    -updateMPU6050() : void
+    -updateTOF() : void
+  }
+
+  class MotionService {
+    -ch_pan : uint8_t
+    -ch_tilt : uint8_t
+    -current_pan : float
+    -current_tilt : float
+    -target_pan : float
+    -target_tilt : float
+    +MotionService()
+    +init() : void
+    +setTarget(pan_deg : float, tilt_deg : float) : void
+    +resetToHome() : void
+    +update() : void
+    +getPan() : float
+    +getTilt() : float
+    +setLaserState(active : bool) : void
+    +pulseLaser(frequency_hz : uint16_t) : void
+    +buzz(duration_ms : uint16_t) : void
+    -degToDuty(deg : float) : uint32_t
+  }
+}
+
+' Data Flow & Structural Bindings
+SensorsService *-- TransmitterSensorsData : owns & updates
+ReceiverLink ..> RemoteReceiverData : parses inbound
+ReceiverLink ..> TrackingTargetCommand : transmits outbound
+
+HostLink ..> HostVisionCommand : parses inbound
+HostLink ..> TransmitterSensorsData : logs to PC
+HostLink ..> RemoteReceiverData : logs to PC
+
+MotionService ..> HostVisionCommand : closed-loop pan/tilt tracking
+MotionService ..> TransmitterSensorsData : IMU horizon tilt compensation
+
+@enduml
