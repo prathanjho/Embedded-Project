@@ -1,7 +1,7 @@
 #pragma once
 #include <WiFi.h>
 #include <ArduinoOTA.h>
-#include <BlynkSimpleEsp32.h>
+//#include <BlynkSimpleEsp32.h>
 #include "system_types.h"
 
 class CloudSync {
