@@ -3,30 +3,44 @@
 #include "gpio_config.h"
 #include "system_types.h"
 
-class MotionService {
+class MotionService
+{
 public:
+    struct DegreePosition
+    {
+        float Pan;
+        float Tilt;
+    };
     MotionService();
     void init();
 
-    // Servo Pan/Tilt
-    void setTarget(float pan_deg, float tilt_deg);
     void resetToHome();
-    void update();
-    float getPan() const;
-    float getTilt() const;
+    void holdCurrentPosition();
 
-    // Laser Control (KY-008)
+    // Trajectory interpolation
+    void update();
+
+    DegreePosition getCurrentDegree();
+    DegreePosition getTargetDegree();
+    void setTargetDegree(float panDeg, float tiltDeg);
+    void setTargetDegree(DegreePosition target);
+
+    bool getIsLocked();
+    void alterLock();
+
     void setLaserState(bool active);
     void pulseLaser(uint16_t frequency_hz);
 
-    // Active Buzzer (KY-012)
-    void buzz(uint16_t duration_ms);
-
 private:
-    const uint8_t ch_pan = 0;
-    const uint8_t ch_tilt = 1;
-    float current_pan, current_tilt;
-    float target_pan, target_tilt;
+    DegreePosition defaultDegree;
+    DegreePosition currentDegree;
+    DegreePosition targetDegree;
 
-    uint32_t degToDuty(float deg);
+    unsigned long lastTick;
+
+    bool isLocked;
+
+    uint32_t microSecondToDuty(float microSecond);
+    float degreeTomicroSecond(float degree);
+    float stepAxis(float current, float target) const;
 };

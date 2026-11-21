@@ -3,29 +3,45 @@
 #include "gpio_config.h"
 #include "system_types.h"
 
-class MotionService {
+class MotionService
+{
 public:
+    struct DegreePosition
+    {
+        float Pan;
+        float Tilt;
+    };
     MotionService();
     void init();
-    
-    // Set target angles (with mechanical safety limits)
-    void setTarget(float pan_deg, float tilt_deg);
+
     void resetToHome();
     void holdCurrentPosition();
-    
+
     // Trajectory interpolation
     void update();
-    
+
+    DegreePosition getCurrentDegree();
+    DegreePosition getTargetDegree();
+    void setTargetDegree(float panDeg, float tiltDeg);
+    void setTargetDegree(DegreePosition target);
+
+    bool getIsLocked();
+    void alterLock();
+
     // Audio alerts
     void beep(uint16_t freq_hz, uint16_t duration_ms);
     void playLockTone();
 
 private:
-    float current_pan, current_tilt;
-    float target_pan, target_tilt;
-    float init_pan, init_tilt;
-    bool is_locked;
+    DegreePosition defaultDegree;
+    DegreePosition currentDegree;
+    DegreePosition targetDegree;
 
-    // Added missing private conversion method declaration
-    uint32_t degToDuty(float deg);
+    unsigned long lastTick;
+
+    bool isLocked;
+
+    uint32_t microSecondToDuty(float microSecond);
+    float degreeTomicroSecond(float degree);
+    float stepAxis(float current, float target) const;
 };

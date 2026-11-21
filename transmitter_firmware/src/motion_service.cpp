@@ -1,48 +1,126 @@
 #include "motion_service.h"
 
-MotionService::MotionService() 
-    : current_pan(90.0f), current_tilt(90.0f),
-      target_pan(90.0f), target_tilt(90.0f) {
-    // Constructor stub
+MotionService::MotionService()
+    : defaultDegree{90.0f, 30.0f},
+      currentDegree(defaultDegree),
+      targetDegree(defaultDegree),
+      lastTick(0),
+      isLocked(false)
+{
 }
 
-uint32_t MotionService::degToDuty(float deg) {
-    // TODO: Convert degrees (0-180) to 16-bit PWM duty at 50Hz
-    return 0;
+uint32_t MotionService::microSecondToDuty(float microSecond)
+{
+
+    uint32_t maxValue = (1 << PWM_RESOLUTION) - 1;
+
+    return (uint32_t)round(microSecond / 20000.0 * maxValue);
 }
 
-void MotionService::init() {
-    // TODO: Setup LEDC channels for Pan/Tilt servos, configure pinMode for Laser and Buzzer
+float MotionService::degreeTomicroSecond(float degree)
+{
+
+    return MIN_US + (degree / 180.0) * (MAX_US - MIN_US);
 }
 
-void MotionService::setTarget(float pan_deg, float tilt_deg) {
-    // TODO: Apply software safety clamps and assign targets
+void MotionService::init()
+{
+
+    ledcAttach(PIN_SERVO_PAN, PWM_FREQUENCY, PWM_RESOLUTION);
+    ledcAttach(PIN_SERVO_TILT, PWM_FREQUENCY, PWM_RESOLUTION);
+
+    ledcWrite(PIN_SERVO_PAN, microSecondToDuty(degreeTomicroSecond(currentDegree.Pan)));
+    ledcWrite(PIN_SERVO_TILT, microSecondToDuty(degreeTomicroSecond(currentDegree.Tilt)));
 }
 
-void MotionService::resetToHome() {
-    // TODO: Revert targets to home position (90, 90)
+void MotionService::resetToHome()
+{
+    // TODO: Set target angles to home pose (90, 30) and clear lock
+    if (getIsLocked())
+        alterLock();
+    setTargetDegree(defaultDegree);
 }
 
-void MotionService::update() {
-    // TODO: Smooth interpolation (lerp) toward target angles, write PWM
+void MotionService::holdCurrentPosition()
+{
+    // TODO: Freeze current position and set is_locked to true
+
+    setTargetDegree(getCurrentDegree());
+    if (!getIsLocked())
+        alterLock();
 }
 
-float MotionService::getPan() const {
-    return current_pan;
+float MotionService::stepAxis(float current, float target) const
+{
+    float error = target - current;
+    if (fabs(error) <= MIN_STEP_DEG)
+    {
+        return target;
+    }
+
+    float step = error * LERP_FACTOR;
+    if (fabs(step) < MIN_STEP_DEG)
+    {
+        step = (error > 0.0f) ? MIN_STEP_DEG : -MIN_STEP_DEG;
+    }
+    return current + step;
 }
 
-float MotionService::getTilt() const {
-    return current_tilt;
+void MotionService::update()
+{
+    // TODO: Smooth interpolation (lerp) from current to target angle, write PWM
+
+    unsigned long now = millis();
+    if (now - lastTick < TICK_MS)
+        return;
+    lastTick = now;
+
+    currentDegree.Pan = stepAxis(currentDegree.Pan, targetDegree.Pan);
+    currentDegree.Tilt = stepAxis(currentDegree.Tilt, targetDegree.Tilt);
+
+    ledcWrite(PIN_SERVO_PAN, microSecondToDuty(degreeTomicroSecond(currentDegree.Pan)));
+    ledcWrite(PIN_SERVO_TILT, microSecondToDuty(degreeTomicroSecond(currentDegree.Tilt)));
 }
 
-void MotionService::setLaserState(bool active) {
+MotionService::DegreePosition MotionService::getCurrentDegree()
+{
+    return currentDegree;
+}
+MotionService::DegreePosition MotionService::getTargetDegree()
+{
+    return targetDegree;
+}
+
+void MotionService::setTargetDegree(float panDeg, float tiltDeg)
+{
+    if (isLocked)
+        return;
+    panDeg = (float)max(0.0f, min(180.0f, panDeg));
+    tiltDeg = (float)max(0.0f, min(60.0f, tiltDeg));
+    targetDegree = {panDeg, tiltDeg};
+}
+
+void MotionService::setTargetDegree(DegreePosition target)
+{
+    setTargetDegree(target.Pan, target.Tilt);
+}
+
+void MotionService::alterLock()
+{
+    isLocked = !isLocked;
+}
+
+bool MotionService::getIsLocked()
+{
+    return isLocked;
+}
+
+void MotionService::setLaserState(bool active)
+{
     // TODO: Drive PIN_LASER_DIODE HIGH or LOW
 }
 
-void MotionService::pulseLaser(uint16_t frequency_hz) {
+void MotionService::pulseLaser(uint16_t frequency_hz)
+{
     // TODO: Pulse laser diode pin for modulation
-}
-
-void MotionService::buzz(uint16_t duration_ms) {
-    // TODO: Pull PIN_BUZZER_ACTIVE HIGH for duration_ms, then LOW
 }
