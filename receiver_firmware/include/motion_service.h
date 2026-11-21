@@ -23,6 +23,7 @@ public:
 private:
     float current_pan, current_tilt;
     float target_pan, target_tilt;
+    float init_pan, init_tilt;
     bool is_locked;
 
     // Added missing private conversion method declaration

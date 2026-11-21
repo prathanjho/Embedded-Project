@@ -1,7 +1,9 @@
 #include "motion_service.h"
 
 MotionService::MotionService() {
-    // TODO: Set initial angles (90 deg) and unlock state
+    // TODO: Set initial angles  and unlock state
+    init_pan = 90;
+    init_tilt = 30;
 }
 
 uint32_t MotionService::degToDuty(float deg) {

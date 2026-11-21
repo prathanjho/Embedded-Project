@@ -17,8 +17,8 @@
 #define PIN_BTN_CANCEL          14
 
 // Servos & Audio
-#define PIN_SERVO_PAN           18
-#define PIN_SERVO_TILT          19
+#define PIN_SERVO_PAN           19
+#define PIN_SERVO_TILT          18
 #define PIN_BUZZER              27
 
 // Analog Power & Optical Feedback
