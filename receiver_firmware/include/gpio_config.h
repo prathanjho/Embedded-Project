@@ -26,8 +26,9 @@
 #define MAX_US 2500
 #define PWM_FREQUENCY 50
 #define PWM_RESOLUTION 16
-#define LERP_FACTOR = 0.18f;
-#define MIN_STEP_DEG = 1.08f;
+#define LERP_FACTOR 0.18f
+#define MIN_STEP_DEG 1.08f
+#define TICK_MS 50
 
 // Analog Power & Optical Feedback
 #define PIN_BATTERY_ADC 35

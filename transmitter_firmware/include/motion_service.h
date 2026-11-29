@@ -28,8 +28,8 @@ public:
     bool getIsLocked();
     void alterLock();
 
+    bool getLaserState();
     void setLaserState(bool active);
-    void pulseLaser(uint16_t frequency_hz);
 
 private:
     DegreePosition defaultDegree;
@@ -39,6 +39,7 @@ private:
     unsigned long lastTick;
 
     bool isLocked;
+    bool laserState;
 
     uint32_t microSecondToDuty(float microSecond);
     float degreeTomicroSecond(float degree);

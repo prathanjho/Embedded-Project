@@ -5,7 +5,8 @@ MotionService::MotionService()
       currentDegree(defaultDegree),
       targetDegree(defaultDegree),
       lastTick(0),
-      isLocked(false)
+      isLocked(false),
+      laserState(false)
 {
 }
 
@@ -31,6 +32,15 @@ void MotionService::init()
 
     ledcWrite(PIN_SERVO_PAN, microSecondToDuty(degreeTomicroSecond(currentDegree.Pan)));
     ledcWrite(PIN_SERVO_TILT, microSecondToDuty(degreeTomicroSecond(currentDegree.Tilt)));
+
+    pinMode(PIN_LASER_DIODE, OUTPUT);
+    digitalWrite(PIN_LASER_DIODE, LOW);
+}
+
+void MotionService::setLaserState(bool state)
+{
+    laserState = state;
+    digitalWrite(PIN_LASER_DIODE, state ? HIGH : LOW);
 }
 
 void MotionService::resetToHome()
@@ -115,12 +125,7 @@ bool MotionService::getIsLocked()
     return isLocked;
 }
 
-void MotionService::setLaserState(bool active)
+bool MotionService::getLaserState()
 {
-    // TODO: Drive PIN_LASER_DIODE HIGH or LOW
-}
-
-void MotionService::pulseLaser(uint16_t frequency_hz)
-{
-    // TODO: Pulse laser diode pin for modulation
+    return laserState;
 }
