@@ -26,3 +26,6 @@ CAMERA_H_FOV = 60.0               # Degrees
 DEADZONE_PIXELS = 8
 LOCK_TOLERANCE_PX = 15
 LOCK_HOLD_FRAMES = 10
+
+# Real-World Target Dimensions (Used for monocular distance estimation)
+TARGET_CIRCLE_SPACING_CM = 8.0    # Center-to-center distance between adjacent circles (cm)

@@ -5,14 +5,18 @@
 // 1 = ใช้ข้อมูลจำลอง (แบต 78%) ตั้งเป็น 0 เมื่อต่อเซ็นเซอร์จริง
 #define UI_DEMO_MODE 1
 
-static const uint32_t MEASURE_MS = 3000;   // เวลาโหลดของโหมด Lock
-static const float BATT_EMPTY_V  = 3.3f;   // ปรับตามแบตจริง
-static const float BATT_FULL_V   = 4.2f;
+static const uint32_t MEASURE_MS = 3000; // เวลาโหลดของโหมด Lock
+static const float BATT_EMPTY_V = 3.3f;  // ปรับตามแบตจริง
+static const float BATT_FULL_V = 4.2f;
 
 // ---------- ข้อมูลจำลอง (หน่วยเป็น cm) ----------
-struct Measurement { float direct_cm, vert_cm, horiz_cm, angle_deg; };
+struct Measurement
+{
+    float direct_cm, vert_cm, horiz_cm, angle_deg;
+};
 
-static Measurement fromLegs(float v, float h) {
+static Measurement fromLegs(float v, float h)
+{
     Measurement m;
     m.vert_cm = v;
     m.horiz_cm = h;
@@ -21,48 +25,77 @@ static Measurement fromLegs(float v, float h) {
     return m;
 }
 static Measurement fakeLock() { return fromLegs(80.0f, 120.0f); }
-static Measurement fakeFree(uint32_t ms) {
+static Measurement fakeFree(uint32_t ms)
+{
     float t = ms / 1000.0f;
     return fromLegs(80.0f + 25.0f * sinf(t * 0.9f), 120.0f + 30.0f * sinf(t * 0.6f));
 }
 
 // ---------- หน่วย ----------
-static void printLen(Adafruit_GFX& d, float cm, UnitSystem u) {
-    switch (u) {
-        case UNIT_MM:   d.print(cm * 10.0f, 0);    d.print(" mm"); break;
-        case UNIT_M:    d.print(cm / 100.0f, 2);   d.print(" m");  break;
-        case UNIT_INCH: d.print(cm / 2.54f, 1);    d.print(" in"); break;
-        case UNIT_FT:   d.print(cm / 30.48f, 2);   d.print(" ft"); break;
-        default:        d.print(cm, 1);            d.print(" cm"); break;
+static void printLen(Adafruit_GFX &d, float cm, UnitSystem u)
+{
+    switch (u)
+    {
+    case UNIT_MM:
+        d.print(cm * 10.0f, 0);
+        d.print(" mm");
+        break;
+    case UNIT_M:
+        d.print(cm / 100.0f, 2);
+        d.print(" m");
+        break;
+    case UNIT_INCH:
+        d.print(cm / 2.54f, 1);
+        d.print(" in");
+        break;
+    case UNIT_FT:
+        d.print(cm / 30.48f, 2);
+        d.print(" ft");
+        break;
+    default:
+        d.print(cm, 1);
+        d.print(" cm");
+        break;
     }
 }
-static const char* unitName(UnitSystem u) {
-    switch (u) {
-        case UNIT_MM:   return "mm";
-        case UNIT_M:    return "m";
-        case UNIT_INCH: return "inch";
-        case UNIT_FT:   return "ft";
-        default:        return "cm";
+static const char *unitName(UnitSystem u)
+{
+    switch (u)
+    {
+    case UNIT_MM:
+        return "mm";
+    case UNIT_M:
+        return "m";
+    case UNIT_INCH:
+        return "inch";
+    case UNIT_FT:
+        return "ft";
+    default:
+        return "cm";
     }
 }
 
 // ---------- แบตเตอรี่ ----------
-static int batteryPercent(float v) {
+static int batteryPercent(float v)
+{
 #if UI_DEMO_MODE
     (void)v;
     return 78;
 #else
     float p = (v - BATT_EMPTY_V) / (BATT_FULL_V - BATT_EMPTY_V) * 100.0f;
-    if (p < 0) p = 0;
-    if (p > 100) p = 100;
+    if (p < 0)
+        p = 0;
+    if (p > 100)
+        p = 100;
     return (int)p;
 #endif
 }
 
-static void drawBattery(Adafruit_GFX& d, int pct) {
-    d.drawRect(88, 1, 11, 8, SH110X_WHITE);                  // ตัวแบต
-    d.fillRect(99, 3, 2, 4, SH110X_WHITE);                   // ขั้วบวก
-    d.fillRect(90, 3, (pct * 7) / 100, 4, SH110X_WHITE);     // ระดับแบต
+static void drawBattery(Adafruit_GFX &d, int pct)
+{
+    d.drawRect(88, 1, 11, 8, SH110X_WHITE);              // ตัวแบต
+    d.fillRect(99, 3, 2, 4, SH110X_WHITE);               // ขั้วบวก
+    d.fillRect(90, 3, (pct * 7) / 100, 4, SH110X_WHITE); // ระดับแบต
     d.setTextColor(SH110X_WHITE);
     d.setCursor(102, 1);
     d.print(pct);
@@ -70,16 +103,21 @@ static void drawBattery(Adafruit_GFX& d, int pct) {
 }
 
 // ---------- แถบแท็บ ----------
-static void drawTabBar(Adafruit_GFX& d, ScreenMode mode, int pct) {
-    const char* names[3] = {"LOCK", "FREE", "SET"};
+static void drawTabBar(Adafruit_GFX &d, ScreenMode mode, int pct)
+{
+    const char *names[3] = {"LOCK", "FREE", "SET"};
     const int xs[3] = {0, 31, 62};
     const int ws[3] = {30, 30, 24};
-    const int tx[3] = {3, 3, 3};   // ระยะข้อความจากขอบซ้ายของแท็บ
-    for (int i = 0; i < 3; i++) {
-        if (i == (int)mode) {
+    const int tx[3] = {3, 3, 3}; // ระยะข้อความจากขอบซ้ายของแท็บ
+    for (int i = 0; i < 3; i++)
+    {
+        if (i == (int)mode)
+        {
             d.fillRect(xs[i], 0, ws[i], 11, SH110X_WHITE);
             d.setTextColor(SH110X_BLACK);
-        } else {
+        }
+        else
+        {
             d.drawRect(xs[i], 0, ws[i], 11, SH110X_WHITE);
             d.setTextColor(SH110X_WHITE);
         }
@@ -91,48 +129,74 @@ static void drawTabBar(Adafruit_GFX& d, ScreenMode mode, int pct) {
 }
 
 // ---------- หน้าโหลด / ผลลัพธ์ ----------
-static void drawSpinner(Adafruit_GFX& d, int cx, int cy, int r) {
+static void drawSpinner(Adafruit_GFX &d, int cx, int cy, int r)
+{
     float a = (millis() / 80) * 0.7854f;
     d.drawCircle(cx, cy, r, SH110X_WHITE);
     d.drawLine(cx, cy, cx + (int)(r * cosf(a)), cy + (int)(r * sinf(a)), SH110X_WHITE);
 }
 
-static void drawLoading(Adafruit_GFX& d, uint32_t elapsed) {
+static void drawLoading(Adafruit_GFX &d, uint32_t elapsed)
+{
     drawSpinner(d, 64, 24, 8);
     d.setCursor(34, 36);
     d.print("Measuring...");
     d.drawRect(14, 46, 100, 6, SH110X_WHITE);
     int w = (int)((elapsed * 96UL) / MEASURE_MS);
-    if (w > 96) w = 96;
+    if (w > 96)
+        w = 96;
     d.fillRect(16, 48, w, 2, SH110X_WHITE);
     d.setCursor(1, 56);
     d.print("Press CANCEL to abort");
 }
 
-static void drawResults(Adafruit_GFX& d, const Measurement& m, UnitSystem u, const char* hint) {
-    d.setCursor(0, 13); d.print("Direct:"); d.setCursor(48, 13); printLen(d, m.direct_cm, u);
-    d.setCursor(0, 23); d.print("Vert:");   d.setCursor(48, 23); printLen(d, m.vert_cm, u);
-    d.setCursor(0, 33); d.print("Horiz:");  d.setCursor(48, 33); printLen(d, m.horiz_cm, u);
-    d.setCursor(0, 43); d.print("Angle:");  d.setCursor(48, 43); d.print(m.angle_deg, 1); d.print(" deg");
-    d.setCursor(0, 55); d.print(hint);
+static void drawResults(Adafruit_GFX &d, const Measurement &m, UnitSystem u, const char *hint)
+{
+    d.setCursor(0, 13);
+    d.print("Direct:");
+    d.setCursor(48, 13);
+    printLen(d, m.direct_cm, u);
+    d.setCursor(0, 23);
+    d.print("Vert:");
+    d.setCursor(48, 23);
+    printLen(d, m.vert_cm, u);
+    d.setCursor(0, 33);
+    d.print("Horiz:");
+    d.setCursor(48, 33);
+    printLen(d, m.horiz_cm, u);
+    d.setCursor(0, 43);
+    d.print("Angle:");
+    d.setCursor(48, 43);
+    d.print(m.angle_deg, 1);
+    d.print(" deg");
+    d.setCursor(0, 55);
+    d.print(hint);
 }
 
 // ---------- Settings helpers ----------
-static SettingItem nextSetting(SettingItem s, int dir) {
-    do {
+static SettingItem nextSetting(SettingItem s, int dir)
+{
+    do
+    {
         s = (SettingItem)(((int)s + dir + SETTING_COUNT) % SETTING_COUNT);
-    } while (s == SETTING_BATTERY);   // แบตย้ายไปอยู่แถบบนแล้ว
+    } while (s == SETTING_BATTERY); // แบตย้ายไปอยู่แถบบนแล้ว
     return s;
 }
 
-static void adjustSetting(SettingItem s, ReceiverConfig& c, int delta) {
-    if (s == SETTING_SOUND) {
+static void adjustSetting(SettingItem s, ReceiverConfig &c, int delta)
+{
+    if (s == SETTING_SOUND)
+    {
         int v = (int)c.volume + delta;
-        if (v < 0) v = 0;
-        if (v > 10) v = 10;
+        if (v < 0)
+            v = 0;
+        if (v > 10)
+            v = 10;
         c.volume = (uint8_t)v;
         c.sound_enabled = (v > 0);
-    } else if (s == SETTING_METRIC_UNIT) {
+    }
+    else if (s == SETTING_METRIC_UNIT)
+    {
         c.unit_system = (UnitSystem)(((int)c.unit_system + delta + UNIT_COUNT) % UNIT_COUNT);
     }
 }
@@ -146,9 +210,11 @@ DisplayManager::DisplayManager()
       editing(false),
       measure_start_ms(0) {}
 
-bool DisplayManager::init() {
+bool DisplayManager::init()
+{
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-    if (!display.begin(0x3C, true)) return false;   // ถ้าไม่ติดลอง 0x3D
+    if (!display.begin(0x3C, true))
+        return false; // ถ้าไม่ติดลอง 0x3D
     display.clearDisplay();
     display.display();
     delay(50);
@@ -157,133 +223,183 @@ bool DisplayManager::init() {
     return true;
 }
 
-void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig& config) {
+void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig &config)
+{
     bool inSettings = (current_mode == MODE_SETTINGS);
 
-    switch (event) {
-        case BTN_LEFT_PRESSED:
-        case BTN_RIGHT_PRESSED: {
-            int dir = (event == BTN_RIGHT_PRESSED) ? 1 : -1;
-            if (inSettings && editing) {
-                adjustSetting(current_setting, config, dir);
-            } else if (current_view == VIEW_DESC) {   // เปลี่ยนแท็บได้เฉพาะตอนไม่ได้วัด
-                current_mode = (ScreenMode)(((int)current_mode + dir + 3) % 3);
+    switch (event)
+    {
+    case BTN_LEFT_PRESSED:
+    case BTN_RIGHT_PRESSED:
+    {
+        int dir = (event == BTN_RIGHT_PRESSED) ? 1 : -1;
+        if (inSettings && editing)
+        {
+            adjustSetting(current_setting, config, dir);
+        }
+        else if (current_view == VIEW_DESC)
+        { // เปลี่ยนแท็บได้เฉพาะตอนไม่ได้วัด
+            current_mode = (ScreenMode)(((int)current_mode + dir + 3) % 3);
+            editing = false;
+        }
+        break;
+    }
+
+    case BTN_UP_PRESSED:
+    case BTN_DOWN_PRESSED:
+    {
+        if (!inSettings)
+            break;
+        int dir = (event == BTN_DOWN_PRESSED) ? 1 : -1;
+        if (editing)
+            adjustSetting(current_setting, config, -dir); // UP = เพิ่ม
+        else
+            current_setting = nextSetting(current_setting, dir);
+        break;
+    }
+
+    case BTN_ENTER_PRESSED:
+        if (inSettings)
+        {
+            if (current_setting == SETTING_SOUND || current_setting == SETTING_METRIC_UNIT)
+                editing = !editing;
+        }
+        else if (current_view == VIEW_DESC)
+        {
+            current_view = VIEW_LIVE_DATA; // Start
+            measure_start_ms = millis();
+        }
+        break;
+
+    case BTN_CANCEL_PRESSED:
+        if (inSettings)
+        {
+            if (editing)
                 editing = false;
-            }
-            break;
+            else
+                current_mode = MODE_LOCK_POSITION;
         }
-
-        case BTN_UP_PRESSED:
-        case BTN_DOWN_PRESSED: {
-            if (!inSettings) break;
-            int dir = (event == BTN_DOWN_PRESSED) ? 1 : -1;
-            if (editing) adjustSetting(current_setting, config, -dir);   // UP = เพิ่ม
-            else         current_setting = nextSetting(current_setting, dir);
-            break;
+        else
+        {
+            current_view = VIEW_DESC; // ยกเลิก/กลับหน้าเริ่มต้นของโหมดนั้น
         }
+        break;
 
-        case BTN_ENTER_PRESSED:
-            if (inSettings) {
-                if (current_setting == SETTING_SOUND || current_setting == SETTING_METRIC_UNIT)
-                    editing = !editing;
-            } else if (current_view == VIEW_DESC) {
-                current_view = VIEW_LIVE_DATA;        // Start
-                measure_start_ms = millis();
-            }
-            break;
-
-        case BTN_CANCEL_PRESSED:
-            if (inSettings) {
-                if (editing) editing = false;
-                else         current_mode = MODE_LOCK_POSITION;
-            } else {
-                current_view = VIEW_DESC;             // ยกเลิก/กลับหน้าเริ่มต้นของโหมดนั้น
-            }
-            break;
-
-        default: break;
+    default:
+        break;
     }
 }
 
-void DisplayManager::render(const TelemetryPacket& remote,
-                            const LocalSensorsData& local,
-                            const ReceiverConfig& config) {
+void DisplayManager::render(const TelemetryPacket &remote,
+                            const LocalSensorsData &local,
+                            const ReceiverConfig &config)
+{
     display.clearDisplay();
     display.setTextSize(1);
     display.setTextColor(SH110X_WHITE);
     drawTabBar(display, current_mode, batteryPercent(local.battery_voltage));
 
-    switch (current_mode) {
-        case MODE_LOCK_POSITION: drawLockScreen(remote, config);     break;
-        case MODE_FREE_ROAM:     drawFreeRoamScreen(remote, config); break;
-        case MODE_SETTINGS:      drawSettingsScreen(local, config);  break;
+    switch (current_mode)
+    {
+    case MODE_LOCK_POSITION:
+        drawLockScreen(remote, config);
+        break;
+    case MODE_FREE_ROAM:
+        drawFreeRoamScreen(remote, config);
+        break;
+    case MODE_SETTINGS:
+        drawSettingsScreen(local, config);
+        break;
     }
     display.display();
 }
 
-void DisplayManager::drawLockScreen(const TelemetryPacket& remote, const ReceiverConfig& config) {
+void DisplayManager::drawLockScreen(const TelemetryPacket &remote, const ReceiverConfig &config)
+{
     (void)remote;
-    if (current_view == VIEW_DESC) {
-        display.setCursor(0, 16); display.print("Lock Position");
-        display.setCursor(0, 28); display.print("Measure once, then");
-        display.setCursor(0, 38); display.print("hold the position");
-        display.setCursor(0, 55); display.print("[ENTER] Start");
+    if (current_view == VIEW_DESC)
+    {
+        display.setCursor(0, 16);
+        display.print("Lock Position");
+        display.setCursor(0, 28);
+        display.print("Measure once, then");
+        display.setCursor(0, 38);
+        display.print("hold the position");
+        display.setCursor(0, 55);
+        display.print("[ENTER] Start");
         return;
     }
     uint32_t elapsed = millis() - measure_start_ms;
-    if (elapsed < MEASURE_MS) {
+    if (elapsed < MEASURE_MS)
+    {
         drawLoading(display, elapsed);
-    } else {
+    }
+    else
+    {
         drawResults(display, fakeLock(), config.unit_system, "[CANCEL] Back");
     }
 }
 
-void DisplayManager::drawFreeRoamScreen(const TelemetryPacket& remote, const ReceiverConfig& config) {
+void DisplayManager::drawFreeRoamScreen(const TelemetryPacket &remote, const ReceiverConfig &config)
+{
     (void)remote;
-    if (current_view == VIEW_DESC) {
-        display.setCursor(0, 16); display.print("Free Roam");
-        display.setCursor(0, 28); display.print("Receiver follows the");
-        display.setCursor(0, 38); display.print("transmitter live");
-        display.setCursor(0, 55); display.print("[ENTER] Start");
+    if (current_view == VIEW_DESC)
+    {
+        display.setCursor(0, 16);
+        display.print("Free Roam");
+        display.setCursor(0, 28);
+        display.print("Receiver follows the");
+        display.setCursor(0, 38);
+        display.print("transmitter live");
+        display.setCursor(0, 55);
+        display.print("[ENTER] Start");
         return;
     }
     drawResults(display, fakeFree(millis() - measure_start_ms),
                 config.unit_system, "LIVE        [CANCEL] Stop");
 }
 
-void DisplayManager::drawSettingsScreen(const LocalSensorsData& local, const ReceiverConfig& config) {
+void DisplayManager::drawSettingsScreen(const LocalSensorsData &local, const ReceiverConfig &config)
+{
     (void)local;
     const SettingItem items[3] = {SETTING_SOUND, SETTING_METRIC_UNIT, SETTING_WIFI_CONFIG};
 
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 3; i++)
+    {
         int y = 16 + i * 12;
         bool sel = (items[i] == current_setting);
-        bool ed  = sel && editing;
+        bool ed = sel && editing;
         uint16_t fg = ed ? SH110X_BLACK : SH110X_WHITE;
 
-        if (ed) display.fillRect(0, y - 2, 128, 11, SH110X_WHITE);
+        if (ed)
+            display.fillRect(0, y - 2, 128, 11, SH110X_WHITE);
         display.setTextColor(fg);
         display.setCursor(0, y);
         display.print(sel ? "> " : "  ");
 
-        switch (items[i]) {
-            case SETTING_SOUND:
-                display.print("Sound");
-                for (int s = 0; s < 10; s++) {
-                    int x = 54 + s * 6;
-                    if (s < config.volume) display.fillRect(x, y, 5, 7, fg);
-                    else                   display.drawRect(x, y, 5, 7, fg);
-                }
-                break;
-            case SETTING_METRIC_UNIT:
-                display.print("Unit: ");
-                display.print(unitName(config.unit_system));
-                break;
-            case SETTING_WIFI_CONFIG:
-                display.print("WiFi: ");
-                display.print(WiFi.status() == WL_CONNECTED ? "Connected" : "Off");
-                break;
-            default: break;
+        switch (items[i])
+        {
+        case SETTING_SOUND:
+            display.print("Sound");
+            for (int s = 0; s < 10; s++)
+            {
+                int x = 54 + s * 6;
+                if (s < config.volume)
+                    display.fillRect(x, y, 5, 7, fg);
+                else
+                    display.drawRect(x, y, 5, 7, fg);
+            }
+            break;
+        case SETTING_METRIC_UNIT:
+            display.print("Unit: ");
+            display.print(unitName(config.unit_system));
+            break;
+        case SETTING_WIFI_CONFIG:
+            display.print("WiFi: ");
+            display.print(WiFi.status() == WL_CONNECTED ? "Connected" : "Off");
+            break;
+        default:
+            break;
         }
     }
     display.setTextColor(SH110X_WHITE);

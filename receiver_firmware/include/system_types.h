@@ -1,18 +1,21 @@
 #pragma once
 #include <stdint.h>
 
-enum ScreenMode {
+enum ScreenMode
+{
     MODE_LOCK_POSITION,
     MODE_FREE_ROAM,
     MODE_SETTINGS
 };
 
-enum ViewState {
+enum ViewState
+{
     VIEW_DESC,
     VIEW_LIVE_DATA
 };
 
-enum SettingItem {
+enum SettingItem
+{
     SETTING_SOUND,
     SETTING_BATTERY,
     SETTING_METRIC_UNIT,
@@ -20,7 +23,8 @@ enum SettingItem {
     SETTING_COUNT
 };
 
-enum UnitSystem {
+enum UnitSystem
+{
     UNIT_MM,
     UNIT_CM,
     UNIT_M,
@@ -29,7 +33,8 @@ enum UnitSystem {
     UNIT_COUNT
 };
 
-enum ButtonEvent {
+enum ButtonEvent
+{
     BTN_NONE,
     BTN_UP_PRESSED,
     BTN_DOWN_PRESSED,
@@ -40,29 +45,32 @@ enum ButtonEvent {
 };
 
 // Inbound packet from Transmitter
-struct TelemetryPacket {
+struct TelemetryPacket
+{
     float raw_distance;
     float horizontal_distance;
     float target_angle;
     float cv_offset_x;
     float cv_offset_y;
-    bool  is_locked;
+    bool is_locked;
     uint32_t timestamp;
 };
 
 // Outbound packet to Transmitter & Local Display
-struct LocalSensorsData {
+struct LocalSensorsData
+{
     float pitch_deg;
     float roll_deg;
     float accel_x, accel_y, accel_z;
-    float gyro_x,  gyro_y,  gyro_z;
+    float gyro_x, gyro_y, gyro_z;
     float battery_voltage;
-    bool  laser_strike_detected;
+    bool laser_strike_detected;
 };
 
-struct ReceiverConfig {
+struct ReceiverConfig
+{
     bool sound_enabled;
-    uint8_t volume;            // 0-10
+    uint8_t volume; // 0-10
     UnitSystem unit_system;
     char wifi_ssid[32];
     char wifi_pass[32];

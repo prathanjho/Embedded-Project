@@ -1,0 +1,36 @@
+# ========================
+# Python (host_tracker)
+# ========================
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# ========================
+# PlatformIO / C++ (Firmware)
+# ========================
+.pio/
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/ipch/
+*.o
+*.bin
+*.elf
+*.map
+
+# ========================
+# OS / macOS
+# ========================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+
+# ========================
+# IDEs / Editors
+# ========================
+.vscode/
+*.code-workspace
