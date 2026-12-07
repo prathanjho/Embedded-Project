@@ -1,128 +1,223 @@
 #include <Arduino.h>
+#include <WiFi.h>
+#include <ArduinoOTA.h>
 #include "gpio_config.h"
 #include "system_types.h"
-#include "sensors_service.h"
-#include "receiver_link.h"
-#include "host_link.h"
+#include "camera_stream.h"
 #include "motion_service.h"
+#include "sensor_service.h"
+#include "telemetry_control.h"
 
-// System Singletons
-SensorsService   sensorsSvc;
-ReceiverLink     receiverLink;
-HostLink         hostLink;
-MotionService    motionSvc;
+CameraStream cameraStream;
+MotionService motion;
+SensorService sensor;
+TelemetryControl telemCtrl;
 
-// Thread-Shared State
-TransmitterSensorsData sharedTxSensors;
-RemoteReceiverData     sharedRxData;
-HostVisionCommand      sharedHostCmd;
-SemaphoreHandle_t      xDataMutex = nullptr;
+volatile bool otaInProgress = false;
 
-// ==========================================
-// CORE 0: Host Serial & Receiver Node Comm Links
-// ==========================================
-void TaskComms(void* pvParameters) {
-    (void)pvParameters;
-    for (;;) {
-        HostVisionCommand incomingHostCmd;
-        RemoteReceiverData incomingRxData;
+float panAngleTransmitter = 90.0f;
+float tiltAngleTransmitter = 30.0f;
+float panAngleReceiver = 90.0f;
+float tiltAngleReceiver = 30.0f;
 
-        // Ingest from computer (OpenCV)
-        if (hostLink.readHostCommand(incomingHostCmd)) {
-            if (xSemaphoreTake(xDataMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-                sharedHostCmd = incomingHostCmd;
-                xSemaphoreGive(xDataMutex);
-            }
+int numberOfPanTransmitterLeft = 18;
+int numberOfTiltTransmitterLeft = 8;
+int numberOfTiltReceiverLeft = 6;
+int numberOfPanReceiverLeft = 18;
+
+uint32_t settleUntilMs = 0;
+
+struct SearchPoint
+{
+    float txPan;
+    float txTilt;
+    float rxPan;
+    float rxTilt;
+};
+
+// 3 RX headings (90°, 45°, 135°) x 12 wide-FOV TX serpentine points = 36 steps (~10 sec max)
+const float TX_PAN_STOPS[] = {20.0f, 65.0f, 115.0f, 160.0f};       // 45-50° spacing fits 62.2° H-FOV
+const float TX_TILT_STOPS[] = {15.0f, 45.0f, 75.0f};               // 30° spacing fits 48.8° V-FOV
+const float RX_PAN_STOPS[] = {30.f, 60.0f, 90.0f, 120.0f, 150.0f}; // Center first, then left/right
+int searchStepIdx = 0;
+constexpr int TOTAL_SEARCH_STEPS = 4 * 3 * 3; // 36 steps total
+
+float panAngleTranslate(float panAngle)
+{
+    while (panAngle < 0.0f)
+        panAngle += 180.0f;
+    while (panAngle > 180.0f)
+        panAngle -= 180.0f;
+    return panAngle;
+}
+
+float tiltAngleTranslate(float tiltAngle, bool isTransmitter)
+{
+    float minDeg = isTransmitter ? 10.0f : 0.0f;
+    float maxDeg = isTransmitter ? 90.0f : 60.0f;
+    float span = maxDeg - minDeg;
+
+    while (tiltAngle < minDeg)
+        tiltAngle += span;
+    while (tiltAngle > maxDeg)
+        tiltAngle -= span;
+    return tiltAngle;
+}
+
+void resetSearchState()
+{
+    motion.resetToHome();
+    MotionService::DegreePosition home = motion.getTargetDegree();
+
+    panAngleTransmitter = home.Pan;
+    tiltAngleTransmitter = home.Tilt;
+    panAngleReceiver = home.Pan;
+    tiltAngleReceiver = home.Tilt;
+
+    numberOfPanTransmitterLeft = 18;
+    numberOfTiltTransmitterLeft = 8;
+    numberOfTiltReceiverLeft = 6;
+    numberOfPanReceiverLeft = 18;
+    settleUntilMs = millis() + 200;
+}
+
+void initOTA()
+{
+    ArduinoOTA.setHostname("esp32cam-tracker");
+
+    ArduinoOTA.onStart([]()
+                       {
+        otaInProgress = true;
+        motion.setLaserState(false);
+        motion.holdCurrentPosition();
+        Serial.println("\n[OTA] Update started..."); });
+
+    ArduinoOTA.onEnd([]()
+                     { Serial.println("\n[OTA] Complete! Rebooting..."); });
+
+    ArduinoOTA.onError([](ota_error_t error)
+                       {
+        otaInProgress = false;
+        motion.alterLock();
+        motion.setLaserState(true);
+        Serial.printf("[OTA] Error[%u]\n", error); });
+
+    ArduinoOTA.begin();
+    Serial.println("[OTA] Ready");
+}
+
+void setup()
+{
+    Serial.begin(115200);
+
+    cameraStream.init();
+    WiFi.setSleep(false);
+
+    motion.init();
+    motion.setLaserState(true);
+    sensor.init();
+
+    telemCtrl.begin();
+    initOTA();
+
+    resetSearchState();
+}
+
+void loop()
+{
+    ArduinoOTA.handle();
+    if (otaInProgress)
+        return;
+
+    sensor.update();
+    cameraStream.update();
+    telemCtrl.updateTelemetry();
+
+    TelemetryPacket rxTelem = telemCtrl.getRxData();
+    bool receiverActive = telemCtrl.isConnected(2000) && (rxTelem.cmd != 0);
+
+    bool detected = false;
+    float errXDeg = 0.0f;
+    float errYDeg = 0.0f;
+    float yawSkew = 0.0f;
+    static bool lastDetected = false;
+    static bool wasActive = false;
+
+    if (!receiverActive)
+    {
+        if (wasActive)
+        {
+            resetSearchState();
+            Serial.println("[TX] Stopped -> Reset Home");
         }
-
-        // Ingest from Receiver Node (UART2)
-        if (receiverLink.readReceiverData(incomingRxData)) {
-            if (xSemaphoreTake(xDataMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-                sharedRxData = incomingRxData;
-                xSemaphoreGive(xDataMutex);
-            }
-        }
-
-        // Outbound telemetry stream to computer
-        if (xSemaphoreTake(xDataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-            hostLink.sendTelemetryToHost(sharedTxSensors, sharedRxData, motionSvc.getPan(), motionSvc.getTilt());
-            xSemaphoreGive(xDataMutex);
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(20)); // 50 Hz comms loop
+        wasActive = false;
+        lastDetected = false;
     }
-}
-
-// ==========================================
-// CORE 1: High-Speed Sensors & Gimbal Servos
-// ==========================================
-void TaskSensorsAndMotion(void* pvParameters) {
-    (void)pvParameters;
-    for (;;) {
-        // Read local MPU6050 & TOF400C
-        sensorsSvc.update();
-        TransmitterSensorsData localTx = sensorsSvc.getLatestReadings();
-
-        if (xSemaphoreTake(xDataMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-            sharedTxSensors = localTx;
-
-            // Direct laser and servo alignment based on CV lock
-            if (sharedHostCmd.target_detected) {
-                motionSvc.setTarget(sharedHostCmd.computed_target_angle, 90.0f + localTx.pitch_deg);
-                motionSvc.setLaserState(true);
-            } else {
-                motionSvc.setLaserState(false);
-            }
-
-            // Transmit guidance payload to Receiver Node
-            TrackingTargetCommand cmd;
-            cmd.raw_distance_cm = localTx.tof_distance_mm / 10.0f;
-            cmd.horizontal_distance_cm = (localTx.tof_distance_mm / 10.0f) * cosf(localTx.pitch_deg * 0.0174533f);
-            cmd.target_angle_deg = motionSvc.getPan();
-            cmd.cv_offset_x = sharedHostCmd.cv_offset_x;
-            cmd.cv_offset_y = sharedHostCmd.cv_offset_y;
-            cmd.is_locked = sharedHostCmd.lock_request;
-            receiverLink.sendCommandToReceiver(cmd);
-
-            xSemaphoreGive(xDataMutex);
+    else
+    {
+        if (!wasActive)
+        {
+            resetSearchState();
+            Serial.println("[TX] Started -> Searching");
         }
+        wasActive = true;
 
-        motionSvc.update();
-        vTaskDelay(pdMS_TO_TICKS(10)); // 100 Hz kinematic loop
+        if (cameraStream.readTrackingCommand(detected, errXDeg, errYDeg, yawSkew))
+        {
+            if (detected)
+            {
+                lastDetected = true;
+            }
+            else if (!lastDetected)
+            {
+
+                MotionService::DegreePosition cur = motion.getCurrentDegree();
+                MotionService::DegreePosition tgt = motion.getTargetDegree();
+                bool servoSettled = (fabsf(cur.Pan - tgt.Pan) <= MIN_STEP_DEG) &&
+                                    (fabsf(cur.Tilt - tgt.Tilt) <= MIN_STEP_DEG) &&
+                                    (millis() >= settleUntilMs);
+                if (servoSettled)
+                {
+                    int rxIdx = searchStepIdx / 12;
+                    int rem = searchStepIdx % 12;
+                    int tiltIdx = rem / 4;
+                    int panIdx = rem % 4;
+
+                    // Serpentine (zig-zag) pan order so servo never jumps 160° -> 20° in one step
+                    if (tiltIdx % 2 == 1)
+                        panIdx = 3 - panIdx;
+
+                    panAngleTransmitter = TX_PAN_STOPS[panIdx];
+                    tiltAngleTransmitter = TX_TILT_STOPS[tiltIdx];
+                    panAngleReceiver = RX_PAN_STOPS[rxIdx];
+                    tiltAngleReceiver = 30.0f; // Keep receiver level (30°) so camera sees the plate clearly
+
+                    searchStepIdx = (searchStepIdx + 1) % TOTAL_SEARCH_STEPS;
+
+                    // Give extra settle time (450 ms) only when the receiver rotates to a new heading
+                    settleUntilMs = millis() + ((rem == 0) ? 450 : 220);
+                }
+            }
+        }
     }
-}
 
-void setup() {
-    xDataMutex = xSemaphoreCreateMutex();
+    float cmdTxPan = lastDetected ? panAngleTransmitter : panAngleTranslate(panAngleTransmitter);
+    float cmdTxTilt = lastDetected ? tiltAngleTransmitter : tiltAngleTranslate(tiltAngleTransmitter, true);
+    float cmdRxPan = panAngleTranslate(panAngleReceiver);
+    float cmdRxTilt = tiltAngleTranslate(tiltAngleReceiver, false);
 
-    sensorsSvc.init();
-    receiverLink.init();
-    hostLink.init();
-    motionSvc.init();
+    ControlPacket txCtrl{};
+    txCtrl.cameraState = true;
+    txCtrl.cvDetected = lastDetected;
+    txCtrl.isPossible = (numberOfTiltReceiverLeft + numberOfPanReceiverLeft > 0);
+    txCtrl.distance = lastDetected ? (sensor.isDistanceValid() ? sensor.getDistance(DistanceUnit::MM) : 1.0f) : -1.0f;
+    txCtrl.pitchDeg = sensor.getPitch();
+    txCtrl.rollDeg = sensor.getRoll();
+    txCtrl.yawSkew = yawSkew;
+    txCtrl.panAngle = cmdRxPan;
+    txCtrl.tiltAngle = cmdRxTilt;
+    telemCtrl.setTxData(txCtrl);
 
-    // Core 0: Full-duplex communication pipelines
-    xTaskCreatePinnedToCore(
-        TaskComms,
-        "TaskComms",
-        8192,
-        NULL,
-        1,
-        NULL,
-        0
-    );
-
-    // Core 1: Kinematics, ToF distance, and servo timers
-    xTaskCreatePinnedToCore(
-        TaskSensorsAndMotion,
-        "TaskSensorsMotion",
-        4096,
-        NULL,
-        2,
-        NULL,
-        1
-    );
-}
-
-void loop() {
-    vTaskDelete(NULL);
+    motion.setTargetDegree(cmdTxPan, cmdTxTilt);
+    motion.update();
 }

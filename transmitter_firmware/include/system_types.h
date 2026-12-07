@@ -50,3 +50,25 @@ enum class DistanceUnit
     MM,
     INCH,
 };
+
+struct __attribute__((packed)) TelemetryPacket
+{
+    uint8_t cmd;      // 0 = HALT (Reset home), 1 = START_FIXED, 2 = START_FREE
+    uint8_t unitMode; // 0 = mm, 1 = cm, 2 = inch
+    bool motorSweep;  // true = User swept mode
+    float pitchDeg;
+    bool laserHit;
+}; // 8 bytes total
+
+struct __attribute__((packed)) ControlPacket
+{
+    bool cameraState;
+    bool cvDetected;
+    bool isPossible;
+    float distance;
+    float pitchDeg;
+    float rollDeg;
+    float yawSkew;
+    float tiltAngle;
+    float panAngle;
+};

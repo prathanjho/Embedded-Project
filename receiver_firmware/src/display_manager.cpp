@@ -9,26 +9,28 @@ static const uint32_t MEASURE_MS = 3000; // เวลาโหลดของโ
 static const float BATT_EMPTY_V = 3.3f;  // ปรับตามแบตจริง
 static const float BATT_FULL_V = 4.2f;
 
-// ---------- ข้อมูลจำลอง (หน่วยเป็น cm) ----------
+// ---------- คำนวณระยะจริงจาก ControlPacket ของ Transmitter ----------
 struct Measurement
 {
+    bool valid;
     float direct_cm, vert_cm, horiz_cm, angle_deg;
 };
 
-static Measurement fromLegs(float v, float h)
+static Measurement fromRemotePacket(const ControlPacket &remote)
 {
-    Measurement m;
-    m.vert_cm = v;
-    m.horiz_cm = h;
-    m.direct_cm = sqrtf(v * v + h * h);
-    m.angle_deg = atan2f(v, h) * 57.2958f;
+    Measurement m{false, 0.0f, 0.0f, 0.0f, 0.0f};
+    if (!remote.cvDetected || remote.distance <= 0.0f)
+        return m;
+
+    // ControlPacket.distance ส่งมาเป็น mm -> แปลงเป็น cm
+    m.valid = true;
+    m.direct_cm = remote.distance / 10.0f;
+    m.angle_deg = remote.pitchDeg;
+
+    float rad = m.angle_deg * (PI / 180.0f);
+    m.horiz_cm = m.direct_cm * cosf(rad);
+    m.vert_cm = m.direct_cm * sinf(rad);
     return m;
-}
-static Measurement fakeLock() { return fromLegs(80.0f, 120.0f); }
-static Measurement fakeFree(uint32_t ms)
-{
-    float t = ms / 1000.0f;
-    return fromLegs(80.0f + 25.0f * sinf(t * 0.9f), 120.0f + 30.0f * sinf(t * 0.6f));
 }
 
 // ---------- หน่วย ----------
@@ -58,6 +60,7 @@ static void printLen(Adafruit_GFX &d, float cm, UnitSystem u)
         break;
     }
 }
+
 static const char *unitName(UnitSystem u)
 {
     switch (u)
@@ -108,7 +111,7 @@ static void drawTabBar(Adafruit_GFX &d, ScreenMode mode, int pct)
     const char *names[3] = {"LOCK", "FREE", "SET"};
     const int xs[3] = {0, 31, 62};
     const int ws[3] = {30, 30, 24};
-    const int tx[3] = {3, 3, 3}; // ระยะข้อความจากขอบซ้ายของแท็บ
+    const int tx[3] = {3, 3, 3};
     for (int i = 0; i < 3; i++)
     {
         if (i == (int)mode)
@@ -136,11 +139,11 @@ static void drawSpinner(Adafruit_GFX &d, int cx, int cy, int r)
     d.drawLine(cx, cy, cx + (int)(r * cosf(a)), cy + (int)(r * sinf(a)), SH110X_WHITE);
 }
 
-static void drawLoading(Adafruit_GFX &d, uint32_t elapsed)
+static void drawLoading(Adafruit_GFX &d, uint32_t elapsed, const char *statusText)
 {
     drawSpinner(d, 64, 24, 8);
-    d.setCursor(34, 36);
-    d.print("Measuring...");
+    d.setCursor(28, 36);
+    d.print(statusText);
     d.drawRect(14, 46, 100, 6, SH110X_WHITE);
     int w = (int)((elapsed * 96UL) / MEASURE_MS);
     if (w > 96)
@@ -152,6 +155,16 @@ static void drawLoading(Adafruit_GFX &d, uint32_t elapsed)
 
 static void drawResults(Adafruit_GFX &d, const Measurement &m, UnitSystem u, const char *hint)
 {
+    if (!m.valid)
+    {
+        drawSpinner(d, 64, 26, 8);
+        d.setCursor(18, 40);
+        d.print("Searching Target...");
+        d.setCursor(0, 55);
+        d.print(hint);
+        return;
+    }
+
     d.setCursor(0, 13);
     d.print("Direct:");
     d.setCursor(48, 13);
@@ -179,7 +192,7 @@ static SettingItem nextSetting(SettingItem s, int dir)
     do
     {
         s = (SettingItem)(((int)s + dir + SETTING_COUNT) % SETTING_COUNT);
-    } while (s == SETTING_BATTERY); // แบตย้ายไปอยู่แถบบนแล้ว
+    } while (s == SETTING_BATTERY);
     return s;
 }
 
@@ -238,7 +251,7 @@ void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig &config)
             adjustSetting(current_setting, config, dir);
         }
         else if (current_view == VIEW_DESC)
-        { // เปลี่ยนแท็บได้เฉพาะตอนไม่ได้วัด
+        {
             current_mode = (ScreenMode)(((int)current_mode + dir + 3) % 3);
             editing = false;
         }
@@ -252,7 +265,7 @@ void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig &config)
             break;
         int dir = (event == BTN_DOWN_PRESSED) ? 1 : -1;
         if (editing)
-            adjustSetting(current_setting, config, -dir); // UP = เพิ่ม
+            adjustSetting(current_setting, config, -dir);
         else
             current_setting = nextSetting(current_setting, dir);
         break;
@@ -266,7 +279,7 @@ void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig &config)
         }
         else if (current_view == VIEW_DESC)
         {
-            current_view = VIEW_LIVE_DATA; // Start
+            current_view = VIEW_LIVE_DATA;
             measure_start_ms = millis();
         }
         break;
@@ -281,7 +294,7 @@ void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig &config)
         }
         else
         {
-            current_view = VIEW_DESC; // ยกเลิก/กลับหน้าเริ่มต้นของโหมดนั้น
+            current_view = VIEW_DESC;
         }
         break;
 
@@ -290,7 +303,7 @@ void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig &config)
     }
 }
 
-void DisplayManager::render(const TelemetryPacket &remote,
+void DisplayManager::render(const ControlPacket &remote,
                             const LocalSensorsData &local,
                             const ReceiverConfig &config)
 {
@@ -314,9 +327,8 @@ void DisplayManager::render(const TelemetryPacket &remote,
     display.display();
 }
 
-void DisplayManager::drawLockScreen(const TelemetryPacket &remote, const ReceiverConfig &config)
+void DisplayManager::drawLockScreen(const ControlPacket &remote, const ReceiverConfig &config)
 {
-    (void)remote;
     if (current_view == VIEW_DESC)
     {
         display.setCursor(0, 16);
@@ -329,20 +341,29 @@ void DisplayManager::drawLockScreen(const TelemetryPacket &remote, const Receive
         display.print("[ENTER] Start");
         return;
     }
+
+    Measurement m = fromRemotePacket(remote);
+    if (!m.valid)
+    {
+        // รอจนกว่า OpenCV จะล็อกเป้าสำเร็จก่อนเริ่มนับเวลาโหลด
+        measure_start_ms = millis();
+        drawLoading(display, 0, "Aligning...");
+        return;
+    }
+
     uint32_t elapsed = millis() - measure_start_ms;
     if (elapsed < MEASURE_MS)
     {
-        drawLoading(display, elapsed);
+        drawLoading(display, elapsed, "Measuring...");
     }
     else
     {
-        drawResults(display, fakeLock(), config.unit_system, "[CANCEL] Back");
+        drawResults(display, m, config.unit_system, "[CANCEL] Back");
     }
 }
 
-void DisplayManager::drawFreeRoamScreen(const TelemetryPacket &remote, const ReceiverConfig &config)
+void DisplayManager::drawFreeRoamScreen(const ControlPacket &remote, const ReceiverConfig &config)
 {
-    (void)remote;
     if (current_view == VIEW_DESC)
     {
         display.setCursor(0, 16);
@@ -355,7 +376,8 @@ void DisplayManager::drawFreeRoamScreen(const TelemetryPacket &remote, const Rec
         display.print("[ENTER] Start");
         return;
     }
-    drawResults(display, fakeFree(millis() - measure_start_ms),
+
+    drawResults(display, fromRemotePacket(remote),
                 config.unit_system, "LIVE        [CANCEL] Stop");
 }
 

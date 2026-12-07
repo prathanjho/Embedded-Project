@@ -4,8 +4,8 @@ CameraStream::CameraStream() {}
 
 bool CameraStream::initCamera()
 {
-    config.ledc_channel = LEDC_CHANNEL_0;
-    config.ledc_timer = LEDC_TIMER_0;
+    config.ledc_channel = LEDC_CHANNEL_7;
+    config.ledc_timer = LEDC_TIMER_3;
     config.pin_d0 = Y2_GPIO_NUM;
     config.pin_d1 = Y3_GPIO_NUM;
     config.pin_d2 = Y4_GPIO_NUM;
@@ -22,9 +22,10 @@ bool CameraStream::initCamera()
     config.pin_sccb_scl = SIOC_GPIO_NUM;
     config.pin_pwdn = PWDN_GPIO_NUM;
     config.pin_reset = RESET_GPIO_NUM;
-    config.xclk_freq_hz = 20000000;
-    config.pixel_format = PIXFORMAT_JPEG;
 
+    // 10 MHz XCLK doubles the sensor's physical light integration window per frame
+    config.xclk_freq_hz = 10000000;
+    config.pixel_format = PIXFORMAT_JPEG;
     config.frame_size = FRAMESIZE_VGA;
     config.jpeg_quality = 14;
     config.fb_count = 2;
@@ -35,13 +36,25 @@ bool CameraStream::initCamera()
         return false;
 
     sensor_t *s = esp_camera_sensor_get();
-    s->set_brightness(s, 1);
-    s->set_contrast(s, 2);
-    s->set_exposure_ctrl(s, 1);
-    s->set_aec2(s, 1);
-    s->set_ae_level(s, 2);
-    s->set_gain_ctrl(s, 1);
-    s->set_gainceiling(s, (gainceiling_t)4);
+    if (s != nullptr)
+    {
+        // 1. Upright orientation
+        s->set_vflip(s, 0);
+        s->set_hmirror(s, 1);
+
+        // Manual shutter + clean gain (+30% exposure boost without pixelation)
+        s->set_exposure_ctrl(s, 0);
+        s->set_gain_ctrl(s, 0);
+        s->set_aec_value(s, 850); // Increased ~30% from 650 (range 0..1200)
+        s->set_agc_gain(s, 8);    // Clean low gain (range 0..30; keep <= 10 to avoid noise)
+
+        // Keep tone curves neutral so edges stay sharp
+        s->set_brightness(s, 0);
+        s->set_contrast(s, 0);
+        s->set_lenc(s, 1);
+        s->set_whitebal(s, 1);
+        s->set_awb_gain(s, 1);
+    }
 
     return true;
 }
@@ -87,7 +100,7 @@ void CameraStream::init()
 void CameraStream::update()
 {
     unsigned long now = millis();
-    if (now - lastStreamMs < 33)
+    if (now - lastStreamMs < 55)
         return;
     lastStreamMs = now;
 
@@ -116,20 +129,26 @@ void CameraStream::update()
     esp_camera_fb_return(feedback);
 }
 
-bool CameraStream::readTrackingCommand(bool &detected, float &errXDeg, float &errYDeg)
+bool CameraStream::readTrackingCommand(bool &detected, float &errXDeg, float &errYDeg, float &yawSkew)
 {
-    int packetSize = udp.parsePacket();
-    if (packetSize != sizeof(VisionFeedbackPacket))
+    bool gotValid = false;
+    int packetSize;
+    while ((packetSize = udp.parsePacket()) > 0)
     {
-        if (packetSize > 0)
+        if (packetSize == sizeof(VisionFeedbackPacket))
+        {
+            VisionFeedbackPacket pkt;
+            udp.read((uint8_t *)&pkt, sizeof(pkt));
+            detected = (pkt.detected != 0);
+            errXDeg = pkt.errXDeg;
+            errYDeg = pkt.errYDeg;
+            yawSkew = pkt.yawSkew;
+            gotValid = true;
+        }
+        else
+        {
             udp.flush();
-        return false;
+        }
     }
-
-    VisionFeedbackPacket pkt;
-    udp.read((uint8_t *)&pkt, sizeof(pkt));
-    detected = (pkt.detected != 0);
-    errXDeg = pkt.errXDeg;
-    errYDeg = pkt.errYDeg;
-    return true;
+    return gotValid;
 }

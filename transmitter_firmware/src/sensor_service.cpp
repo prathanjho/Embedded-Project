@@ -270,6 +270,7 @@ void SensorService::resetMPUTime()
 
 void SensorService::init()
 {
+
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
     Wire.setClock(100000);
     Wire.setTimeOut(25);

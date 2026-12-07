@@ -32,9 +32,21 @@
 
 // Analog Power & Optical Feedback
 #define PIN_BATTERY_ADC 35
-#define PIN_LDR_RECEIVER 34
+#define LDR_PIN 36
 
 // Serial Telemetry
 #define PIN_UART_RX 16
 #define PIN_UART_TX 17
 #define TELEMETRY_BAUD 115200
+
+#define MPU_ADDRESS 0x68
+
+#define ANGLE_EMA_ALPHA 0.15
+#define ANGLE_DEADBAND_THRESHOLD 0.2
+
+#define X_POINTS_UP true // true = X arrow points UP; false = Y arrow points UP
+#define FLIP_TILT false  // Set true if tilting UP gives negative degrees
+
+#define WIFI_SSID "Prathanjho"
+#define WIFI_PASS "qwerty12"
+#define UDP_TELEM_PORT 5007

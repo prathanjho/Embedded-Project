@@ -106,7 +106,7 @@ void MotionService::setTargetDegree(float panDeg, float tiltDeg)
     if (isLocked)
         return;
     panDeg = (float)max(0.0f, min(180.0f, panDeg));
-    tiltDeg = (float)max(0.0f, min(60.0f, tiltDeg));
+    tiltDeg = (float)max(20.0f, min(90.0f, tiltDeg));
     targetDegree = {panDeg, tiltDeg};
 }
 

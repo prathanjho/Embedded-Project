@@ -44,37 +44,24 @@ enum ButtonEvent
     BTN_CANCEL_PRESSED
 };
 
-// Inbound packet from Transmitter
-struct TelemetryPacket
+struct __attribute__((packed)) TelemetryPacket
 {
-    float raw_distance;
-    float horizontal_distance;
-    float target_angle;
-    float cv_offset_x;
-    float cv_offset_y;
-    bool is_locked;
-    uint32_t timestamp;
-};
+    uint8_t cmd;      // 0 = HALT (Reset home), 1 = START_FIXED, 2 = START_FREE
+    uint8_t unitMode; // 0 = mm, 1 = cm, 2 = inch
+    bool motorSweep;  // true = User swept mode
+    float pitchDeg;
+    bool laserHit;
+}; // 8 bytes total
 
-// Outbound packet to Transmitter & Local Display
-struct LocalSensorsData
+struct __attribute__((packed)) ControlPacket
 {
-    float pitch_deg;
-    float roll_deg;
-    float accel_x, accel_y, accel_z;
-    float gyro_x, gyro_y, gyro_z;
-    float battery_voltage;
-    bool laser_strike_detected;
-};
-
-struct ReceiverConfig
-{
-    bool sound_enabled;
-    uint8_t volume; // 0-10
-    UnitSystem unit_system;
-    char wifi_ssid[32];
-    char wifi_pass[32];
-    char blynk_auth[34];
-    float home_pan_deg;
-    float home_tilt_deg;
+    bool cameraState;
+    bool cvDetected;
+    bool isPossible;
+    float distance;
+    float pitchDeg;
+    float rollDeg;
+    float yawSkew;
+    float tiltAngle;
+    float panAngle;
 };

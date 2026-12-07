@@ -5,12 +5,13 @@
 
 class MotionService
 {
-public:
     struct DegreePosition
     {
         float Pan;
         float Tilt;
     };
+
+public:
     MotionService();
     void init();
 

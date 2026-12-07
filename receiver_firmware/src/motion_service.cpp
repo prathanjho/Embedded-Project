@@ -37,7 +37,7 @@ void MotionService::resetToHome()
 {
     // TODO: Set target angles to home pose (90, 30) and clear lock
     if (getIsLocked())
-        alterLock();
+        return;
     setTargetDegree(defaultDegree);
 }
 

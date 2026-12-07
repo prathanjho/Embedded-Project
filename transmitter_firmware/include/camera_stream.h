@@ -12,6 +12,7 @@ struct __attribute__((packed)) VisionFeedbackPacket
     uint8_t detected;
     float errXDeg;
     float errYDeg;
+    float yawSkew;
 };
 
 class CameraStream
@@ -22,7 +23,7 @@ public:
     bool initWifi();
     void init();
     void update();
-    bool readTrackingCommand(bool &detected, float &errXDeg, float &errYDeg);
+    bool readTrackingCommand(bool &detected, float &errXDeg, float &errYDeg, float &ywaSkew);
 
 private:
     camera_config_t config;

@@ -7,8 +7,8 @@
 #define MPU_ADDRESS 0x68
 
 // Actuators & Outputs
-#define PIN_SERVO_PAN 12
-#define PIN_SERVO_TILT 13
+#define PIN_SERVO_PAN 13
+#define PIN_SERVO_TILT 12
 #define PIN_LASER_DIODE 2
 // Servo Setting
 #define MIN_US 500
@@ -55,7 +55,8 @@
 
 #define WIFI_SSID "Prathanjho"
 #define WIFI_PASS "qwerty12"
-#define LAPTOP_IP "10.102.50.142"
+#define LAPTOP_IP "10.109.193.142"
 #define UDP_PORT 5005
+#define UDP_TELEM_PORT 5007
 
 #define CHUNK_SIZE 1400
