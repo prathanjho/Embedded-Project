@@ -34,6 +34,9 @@
 #define PIN_BATTERY_ADC 35
 #define LDR_PIN 36
 
+#define DIVIDER_RATIO 5.0f
+#define CALIBRATION_FACTOR 1.0f
+
 // Serial Telemetry
 #define PIN_UART_RX 16
 #define PIN_UART_TX 17

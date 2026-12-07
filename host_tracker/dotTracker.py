@@ -47,20 +47,7 @@ class MinimalTracker:
 
     def _is_valid_quad(self, pts: list, enhanced_gray) -> tuple[bool, float, dict, str]:
         p0, p1, p2, p3 = self._order_quad_anchored(pts)
-        ordered = [p0, p1, p2, p3]
 
-        # 1. Strict convexity check (cross products of consecutive edges must have same sign)
-        cross_signs = []
-        for i in range(4):
-            a = ordered[i]
-            b = ordered[(i + 1) % 4]
-            c = ordered[(i + 2) % 4]
-            cross = (b["x"] - a["x"]) * (c["y"] - b["y"]) - (b["y"] - a["y"]) * (c["x"] - b["x"])
-            cross_signs.append(cross)
-        if not (all(z > 0 for z in cross_signs) or all(z < 0 for z in cross_signs)):
-            return False, float("inf"), {}, "non_convex"
-
-        # 2. Edge & diagonal lengths
         sides = [
             math.hypot(p1["x"] - p0["x"], p1["y"] - p0["y"]),
             math.hypot(p2["x"] - p1["x"], p2["y"] - p1["y"]),
@@ -69,8 +56,6 @@ class MinimalTracker:
         ]
         d1 = math.hypot(p2["x"] - p0["x"], p2["y"] - p0["y"])
         d2 = math.hypot(p3["x"] - p1["x"], p3["y"] - p1["y"])
-        mean_side = sum(sides) / 4.0
-        mean_diag = (d1 + d2) / 2.0
 
         min_s, max_s = min(sides), max(sides)
         aspect = max_s / max(min_s, 1e-5)
@@ -78,41 +63,14 @@ class MinimalTracker:
 
         if not (5.0 <= min_s <= 320.0) or min(d1, d2) < 8.0:
             return False, float("inf"), {}, f"min_s={min_s:.1f}"
-
-        # 3. Tighter opposite-side percentage difference (max ~35% perspective taper)
-        opp_02 = sides[0] / max(sides[2], 1e-5)
-        opp_13 = sides[1] / max(sides[3], 1e-5)
-        if not (0.70 <= opp_02 <= 1.42):
-            return False, float("inf"), {}, f"opp02={opp_02:.2f}"
-        if not (0.70 <= opp_13 <= 1.42):
-            return False, float("inf"), {}, f"opp13={opp_13:.2f}"
-
-        # 4. Adjacent side ratio & diagonal ratio (true square stays near sqrt(2) * side)
-        diag_ratio = d1 / max(d2, 1e-5)
-        if aspect > 1.45 or not (0.74 <= diag_ratio <= 1.35):
+        if not (0.45 <= sides[0] / max(sides[2], 1e-5) <= 2.20):
+            return False, float("inf"), {}, "opp_side_02"
+        if not (0.45 <= sides[1] / max(sides[3], 1e-5) <= 2.20):
+            return False, float("inf"), {}, "opp_side_13"
+        if aspect > 1.75 or not (0.65 <= d1 / max(d2, 1e-5) <= 1.54):
             return False, float("inf"), {}, f"aspect={aspect:.2f}"
         if not (0.045 <= r_over_s <= 0.45):
             return False, float("inf"), {}, f"r/s={r_over_s:.3f}"
-
-        # 5. Diagonal midpoint shift invariant (diagonals must nearly bisect each other)
-        mid1_x, mid1_y = (p0["x"] + p2["x"]) * 0.5, (p0["y"] + p2["y"]) * 0.5
-        mid2_x, mid2_y = (p1["x"] + p3["x"]) * 0.5, (p1["y"] + p3["y"]) * 0.5
-        mid_shift_pct = math.hypot(mid1_x - mid2_x, mid1_y - mid2_y) / max(mean_diag, 1e-5)
-        if mid_shift_pct > 0.12:
-            return False, float("inf"), {}, f"mid_shift={mid_shift_pct:.2f}"
-
-        # 6. Interior corner angles must stay within [55°, 125°]
-        for i in range(4):
-            prev_p = ordered[(i - 1) % 4]
-            curr_p = ordered[i]
-            next_p = ordered[(i + 1) % 4]
-            v1x, v1y = prev_p["x"] - curr_p["x"], prev_p["y"] - curr_p["y"]
-            v2x, v2y = next_p["x"] - curr_p["x"], next_p["y"] - curr_p["y"]
-            denom = max(math.hypot(v1x, v1y) * math.hypot(v2x, v2y), 1e-5)
-            cos_ang = np.clip((v1x * v2x + v1y * v2y) / denom, -1.0, 1.0)
-            deg = math.degrees(math.acos(cos_ang))
-            if not (55.0 <= deg <= 125.0):
-                return False, float("inf"), {}, f"angle={deg:.0f}"
 
         h, w = enhanced_gray.shape
         qcx_f = sum(p["x"] for p in pts) / 4.0
@@ -121,13 +79,9 @@ class MinimalTracker:
         qcy = int(np.clip(qcy_f, 2, h - 3))
         plate_lum = float(np.mean(enhanced_gray[qcy - 2:qcy + 3, qcx - 2:qcx + 3]))
 
+        # Lowered from 115.0 -> 45.0 so darker new camera streams (lum=68..81) pass cleanly
         if plate_lum < 45.0:
             return False, float("inf"), {}, f"lum={plate_lum:.0f}"
-
-        # Score by geometric squareness error (lower = closer to true square)
-        side_err = sum(abs(s - mean_side) / max(mean_side, 1e-5) for s in sides)
-        diag_err = abs(d1 - d2) / max(mean_diag, 1e-5)
-        shape_error = side_err + diag_err + (2.0 * mid_shift_pct)
 
         metrics = {
             "quad_cx": round(qcx_f, 1),
@@ -137,7 +91,7 @@ class MinimalTracker:
             "r_over_s": round(r_over_s, 3),
             "plate_lum": round(plate_lum, 1),
         }
-        return True, shape_error, metrics, "OK"
+        return True, sum(sides), metrics, "OK"
 
     def _ring_contrast(self, enhanced_gray, cx: float, cy: float, r: float) -> tuple[bool, float]:
         h, w = enhanced_gray.shape
@@ -175,7 +129,7 @@ class MinimalTracker:
 
         for cnt in contours:
             area = cv2.contourArea(cnt)
-            if not (3.0 <= area <= 4500.0):
+            if not (25.0 <= area <= 4500.0):
                 drop_area += 1
                 continue
             perim = cv2.arcLength(cnt, True)
@@ -183,7 +137,7 @@ class MinimalTracker:
                 drop_circ += 1
                 continue
             circ = 4 * np.pi * area / (perim * perim)
-            if circ < 0.55:
+            if circ < 0.48:
                 drop_circ += 1
                 continue
             _, radius = cv2.minEnclosingCircle(cnt)

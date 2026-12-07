@@ -20,10 +20,7 @@ float tiltAngleTransmitter = 30.0f;
 float panAngleReceiver = 90.0f;
 float tiltAngleReceiver = 30.0f;
 
-int numberOfPanTransmitterLeft = 18;
-int numberOfTiltTransmitterLeft = 8;
-int numberOfTiltReceiverLeft = 6;
-int numberOfPanReceiverLeft = 18;
+bool processComplete = false;
 
 uint32_t settleUntilMs = 0;
 
@@ -36,11 +33,26 @@ struct SearchPoint
 };
 
 // 3 RX headings (90°, 45°, 135°) x 12 wide-FOV TX serpentine points = 36 steps (~10 sec max)
-const float TX_PAN_STOPS[] = {20.0f, 65.0f, 115.0f, 160.0f};       // 45-50° spacing fits 62.2° H-FOV
-const float TX_TILT_STOPS[] = {15.0f, 45.0f, 75.0f};               // 30° spacing fits 48.8° V-FOV
-const float RX_PAN_STOPS[] = {30.f, 60.0f, 90.0f, 120.0f, 150.0f}; // Center first, then left/right
+const float TX_PAN_STOPS[] = {20.0f, 65.0f, 115.0f, 160.0f};        // 45-50° spacing fits 62.2° H-FOV
+const float TX_TILT_STOPS[] = {15.0f, 45.0f, 75.0f};                // 30° spacing fits 48.8° V-FOV
+const float RX_PAN_STOPS[] = {90.0f, 30.0f, 60.0f, 120.0f, 150.0f}; // Center first, then left/right
 int searchStepIdx = 0;
-constexpr int TOTAL_SEARCH_STEPS = 4 * 3 * 3; // 36 steps total
+constexpr int TOTAL_SEARCH_STEPS = 4 * 3 * 5;
+
+enum AlignPhase
+{
+    PHASE_SEARCH = 0,
+    PHASE_TX_CENTERING,
+    PHASE_RX_PROBE_PLUS,
+    PHASE_RX_PROBE_MINUS,
+    PHASE_ALIGNED
+};
+
+AlignPhase alignPhase = PHASE_SEARCH;
+float bestRxPan = 90.0f;
+float baselineDistMm = -1.0f;
+float probePlusDistMm = -1.0f;
+uint32_t phaseTimerMs = 0;
 
 float panAngleTranslate(float panAngle)
 {
@@ -74,10 +86,10 @@ void resetSearchState()
     panAngleReceiver = home.Pan;
     tiltAngleReceiver = home.Tilt;
 
-    numberOfPanTransmitterLeft = 18;
-    numberOfTiltTransmitterLeft = 8;
-    numberOfTiltReceiverLeft = 6;
-    numberOfPanReceiverLeft = 18;
+    alignPhase = PHASE_SEARCH;
+    searchStepIdx = 0;
+    processComplete = false;
+
     settleUntilMs = millis() + 200;
 }
 
@@ -114,7 +126,7 @@ void setup()
     WiFi.setSleep(false);
 
     motion.init();
-    motion.setLaserState(true);
+    motion.setLaserState(false);
     sensor.init();
 
     telemCtrl.begin();
@@ -130,11 +142,18 @@ void loop()
         return;
 
     sensor.update();
-    cameraStream.update();
     telemCtrl.updateTelemetry();
 
     TelemetryPacket rxTelem = telemCtrl.getRxData();
     bool receiverActive = telemCtrl.isConnected(2000) && (rxTelem.cmd != 0);
+
+    bool laserNeeded = receiverActive && !processComplete;
+    motion.setLaserState(laserNeeded);
+
+    if (receiverActive && !processComplete)
+    {
+        cameraStream.update();
+    }
 
     bool detected = false;
     float errXDeg = 0.0f;
@@ -161,16 +180,121 @@ void loop()
             Serial.println("[TX] Started -> Searching");
         }
         wasActive = true;
+    }
 
-        if (cameraStream.readTrackingCommand(detected, errXDeg, errYDeg, yawSkew))
+    static uint8_t missCount = 0;
+
+    // 1. Check if receiver LDR confirmed laser hit -> freeze servos and end tracking
+    if (rxTelem.laserHit && !processComplete)
+    {
+        processComplete = true;
+        alignPhase = PHASE_ALIGNED;
+        Serial.println("[TX] LASER HIT CONFIRMED -> Process Complete! Holding position.");
+    }
+
+    // 2. Only search, center, or probe while processComplete is false
+    if (!processComplete && cameraStream.readTrackingCommand(detected, errXDeg, errYDeg, yawSkew))
+    {
+        if (detected)
         {
-            if (detected)
-            {
-                lastDetected = true;
-            }
-            else if (!lastDetected)
-            {
+            lastDetected = true;
+            missCount = 0;
 
+            if (alignPhase == PHASE_SEARCH)
+            {
+                alignPhase = PHASE_TX_CENTERING;
+                bestRxPan = panAngleReceiver;
+                Serial.println("[TX] Target locked -> PHASE_TX_CENTERING");
+            }
+
+            MotionService::DegreePosition cur = motion.getCurrentDegree();
+            MotionService::DegreePosition tgt = motion.getTargetDegree();
+            bool txSettled = (fabsf(cur.Pan - tgt.Pan) <= 0.8f) && (fabsf(cur.Tilt - tgt.Tilt) <= 0.8f);
+            bool txCentered = txSettled && (fabsf(errXDeg) <= 0.8f) && (fabsf(errYDeg) <= 0.8f);
+
+            if (txSettled && !txCentered)
+            {
+                float gainX = (fabsf(errXDeg) > 4.0f) ? 0.35f : 0.18f;
+                float gainY = (fabsf(errYDeg) > 4.0f) ? 0.35f : 0.18f;
+
+                if (fabsf(errXDeg) > 0.6f)
+                    panAngleTransmitter = constrain(panAngleTransmitter - errXDeg * gainX, 0.0f, 180.0f);
+                if (fabsf(errYDeg) > 0.6f)
+                    tiltAngleTransmitter = constrain(tiltAngleTransmitter - errYDeg * gainY, 10.0f, 90.0f);
+            }
+
+            float curDistMm = sensor.isDistanceValid() ? sensor.getDistance(DistanceUnit::MM) : -1.0f;
+
+            switch (alignPhase)
+            {
+            case PHASE_TX_CENTERING:
+                if (txCentered)
+                {
+                    if (curDistMm > 50.0f)
+                    {
+                        alignPhase = PHASE_ALIGNED;
+                        Serial.println("[TX] ToF distance valid -> PHASE_ALIGNED");
+                    }
+                    else
+                    {
+                        baselineDistMm = curDistMm;
+                        bestRxPan = panAngleReceiver;
+                        panAngleReceiver = constrain(bestRxPan + 10.0f, 0.0f, 180.0f);
+                        phaseTimerMs = millis() + 450;
+                        alignPhase = PHASE_RX_PROBE_PLUS;
+                        Serial.println("[TX] Probing RX +10 deg");
+                    }
+                }
+                break;
+
+            case PHASE_RX_PROBE_PLUS:
+                if (millis() >= phaseTimerMs && txCentered)
+                {
+                    probePlusDistMm = curDistMm;
+                    if (probePlusDistMm > 50.0f)
+                    {
+                        bestRxPan = panAngleReceiver;
+                        alignPhase = PHASE_ALIGNED;
+                        Serial.println("[TX] RX +10 deg aligned!");
+                    }
+                    else
+                    {
+                        panAngleReceiver = constrain(bestRxPan - 10.0f, 0.0f, 180.0f);
+                        phaseTimerMs = millis() + 450;
+                        alignPhase = PHASE_RX_PROBE_MINUS;
+                        Serial.println("[TX] Probing RX -10 deg");
+                    }
+                }
+                break;
+
+            case PHASE_RX_PROBE_MINUS:
+                if (millis() >= phaseTimerMs && txCentered)
+                {
+                    if (curDistMm > 50.0f)
+                        bestRxPan = panAngleReceiver;
+                    else
+                        panAngleReceiver = bestRxPan;
+
+                    alignPhase = PHASE_ALIGNED;
+                    Serial.println("[TX] Holding best RX angle");
+                }
+                break;
+
+            case PHASE_ALIGNED:
+            default:
+                break;
+            }
+        }
+        else
+        {
+            if (lastDetected && (++missCount >= 4))
+            {
+                lastDetected = false;
+                alignPhase = PHASE_SEARCH;
+            }
+
+            if (!lastDetected)
+            {
                 MotionService::DegreePosition cur = motion.getCurrentDegree();
                 MotionService::DegreePosition tgt = motion.getTargetDegree();
                 bool servoSettled = (fabsf(cur.Pan - tgt.Pan) <= MIN_STEP_DEG) &&
@@ -183,19 +307,16 @@ void loop()
                     int tiltIdx = rem / 4;
                     int panIdx = rem % 4;
 
-                    // Serpentine (zig-zag) pan order so servo never jumps 160° -> 20° in one step
                     if (tiltIdx % 2 == 1)
                         panIdx = 3 - panIdx;
 
                     panAngleTransmitter = TX_PAN_STOPS[panIdx];
                     tiltAngleTransmitter = TX_TILT_STOPS[tiltIdx];
                     panAngleReceiver = RX_PAN_STOPS[rxIdx];
-                    tiltAngleReceiver = 30.0f; // Keep receiver level (30°) so camera sees the plate clearly
+                    tiltAngleReceiver = 30.0f;
 
                     searchStepIdx = (searchStepIdx + 1) % TOTAL_SEARCH_STEPS;
-
-                    // Give extra settle time (450 ms) only when the receiver rotates to a new heading
-                    settleUntilMs = millis() + ((rem == 0) ? 450 : 220);
+                    settleUntilMs = millis() + ((rem == 0) ? 1000 : 500);
                 }
             }
         }
@@ -208,8 +329,8 @@ void loop()
 
     ControlPacket txCtrl{};
     txCtrl.cameraState = true;
-    txCtrl.cvDetected = lastDetected;
-    txCtrl.isPossible = (numberOfTiltReceiverLeft + numberOfPanReceiverLeft > 0);
+    txCtrl.cvDetected = lastDetected || processComplete;
+    txCtrl.isPossible = true;
     txCtrl.distance = lastDetected ? (sensor.isDistanceValid() ? sensor.getDistance(DistanceUnit::MM) : 1.0f) : -1.0f;
     txCtrl.pitchDeg = sensor.getPitch();
     txCtrl.rollDeg = sensor.getRoll();

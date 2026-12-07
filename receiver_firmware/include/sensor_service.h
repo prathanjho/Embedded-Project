@@ -15,12 +15,14 @@ public:
     };
     SensorService();
     void initMPU();
+    void initLDR();
     void init();
     void calibrateGyro();
     void update();
     float getPitch();
     float getRoll();
     bool isLaserHit();
+    int getBatteryPercentage();
 
 private:
     FilteredSignal pitchState;
@@ -31,10 +33,18 @@ private:
 
     unsigned long lastWake;
 
+    float ambientBaseline;
+    bool laserHit;
+    int battersPercentage;
+
     void filterAngle(float newData, FilteredSignal &state);
     void updateMPU();
+    void updateLDR();
+    void updateBatteryPercentage();
     void resetMPUTime();
     void writeMPURegister(uint8_t MPURRegister, uint8_t value);
     uint8_t readMPURegister(uint8_t MPURegister);
     bool checkAndRecoverMPU();
+    float readBatteryVoltage();
+    int voltageToPercent2S(float v);
 };

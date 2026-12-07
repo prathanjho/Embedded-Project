@@ -7,7 +7,8 @@ SensorService::SensorService() : pitchState({0.0f, 0.0f}),
                                  gzOffset(0.0f),
                                  pitch(0.0f),
                                  roll(0.0f),
-                                 lastWake(0)
+                                 lastWake(0),
+                                 ambientBaseline(0.0f)
 
 {
 }
@@ -160,11 +161,22 @@ void SensorService::resetMPUTime()
     lastWake = micros();
 }
 
-void SensorService::init()
+void SensorService::initLDR()
 {
-    pinMode(LDR_PIN, INPUT);
     analogReadResolution(12);
     analogSetAttenuation(ADC_11db);
+
+    uint32_t sum = 0;
+    for (int i = 0; i < 20; i++)
+    {
+        sum += analogRead(LDR_PIN);
+        delay(25);
+    }
+    ambientBaseline = sum / 20;
+}
+
+void SensorService::init()
+{
 
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
     Wire.setClock(100000);
@@ -174,6 +186,66 @@ void SensorService::init()
     calibrateGyro();
 
     resetMPUTime();
+
+    initLDR();
+}
+
+void SensorService::updateLDR()
+{
+    uint32_t sum = 0;
+    for (int i = 0; i < 8; i++)
+    {
+        sum += analogRead(LDR_PIN);
+    }
+    int raw = sum / 8;
+
+    laserHit = (raw > (int)ambientBaseline + 900) || (raw > 2600);
+
+    static uint32_t lastPrintMs = 0;
+    if (millis() - lastPrintMs >= 250)
+    {
+        lastPrintMs = millis();
+        Serial.printf("VP (GPIO 36) ADC: %4d | Ambient: %4.0f | Laser Hit: %s\n",
+                      raw, ambientBaseline, laserHit ? "YES" : "NO");
+    }
+}
+
+float readBatteryVoltage()
+{
+    uint32_t sumMv = 0;
+    for (int i = 0; i < 16; i++)
+    {
+        sumMv += analogReadMilliVolts(PIN_BATTERY_ADC);
+    }
+    float pinVolts = (sumMv / 16.0f) / 1000.0f;
+    return pinVolts * DIVIDER_RATIO * CALIBRATION_FACTOR;
+}
+
+int voltageToPercent2S(float v)
+{
+    if (v >= 8.40f)
+        return 100;
+    if (v <= 6.40f)
+        return 0;
+
+    constexpr float volts[] = {6.40f, 6.80f, 7.20f, 7.40f, 7.55f, 7.70f, 7.85f, 8.05f, 8.25f, 8.40f};
+    constexpr int pcts[] = {0, 5, 15, 25, 40, 55, 70, 85, 95, 100};
+
+    for (int i = 0; i < 9; i++)
+    {
+        if (v <= volts[i + 1])
+        {
+            float t = (v - volts[i]) / (volts[i + 1] - volts[i]);
+            return pcts[i] + (int)roundf(t * (pcts[i + 1] - pcts[i]));
+        }
+    }
+    return 100;
+}
+
+void SensorService::updateBatteryPercentage()
+{
+    float vBat = readBatteryVoltage();
+    battersPercentage = voltageToPercent2S(vBat);
 }
 
 void SensorService::update()
@@ -182,6 +254,8 @@ void SensorService::update()
     {
         updateMPU();
     }
+
+    updateLDR();
 }
 
 float SensorService::getPitch()
@@ -197,5 +271,10 @@ float SensorService::getRoll()
 bool SensorService::isLaserHit()
 {
 
-    return analogRead(LDR_PIN) > 2500;
+    return laserHit;
+}
+
+int SensorService::getBatteryPercentage()
+{
+    return battersPercentage;
 }

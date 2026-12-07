@@ -3,52 +3,163 @@
 #include <ESPmDNS.h>
 #include "gpio_config.h"
 #include "system_types.h"
-#include "sensor_service.h"
 #include "motion_service.h"
 #include "telemetry_control.h"
+#include "display_manager.h"
+#include "input_manager.h"
+#include "sensor_service.h"
 
-SensorService sensor;
 MotionService motion;
 TelemetryControl telemCtrl;
+DisplayManager displayMgr;
+InputManager inputMgr;
+SensorService sensor;
 
-static uint32_t lastTelemMs = 0;
+SemaphoreHandle_t stateMutex = nullptr;
+QueueHandle_t buttonQueue = nullptr;
+
+ReceiverConfig rxConfig{};
+ControlPacket latestRemoteCtrl{};
+LocalSensorsData emptyLocal{};
 
 bool isRunning = false;
 bool motionSweep = false;
-String serialCmd = "";
+bool txConnectedState = false;
 
-void handleSerialCommands()
+bool laserHitState = false;
+
+// ---------------------------------------------------------------------------
+// Task 1 (Priority 3, Core 1): ISR Cancel Queue + Buttons + OLED Lock Screen
+// ---------------------------------------------------------------------------
+void taskInputUI(void *pvParameters)
 {
-    while (Serial.available() > 0)
-    {
-        char c = (char)Serial.read();
-        if (c == '\n' || c == '\r')
-        {
-            serialCmd.trim();
-            serialCmd.toLowerCase();
+    (void)pvParameters;
+    bool wasLockActive = false;
 
-            if (serialCmd == "start")
+    for (;;)
+    {
+        // 1. Handle ISR CANCEL event & polled buttons
+        ButtonEvent ev = BTN_NONE;
+        while (xQueueReceive(buttonQueue, &ev, 0) == pdTRUE)
+        {
+            if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE)
+            {
+                displayMgr.handleInput(ev, rxConfig);
+                xSemaphoreGive(stateMutex);
+            }
+        }
+
+        ButtonEvent polled = inputMgr.pollEvent();
+        if (polled != BTN_NONE)
+        {
+            if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE)
+            {
+                displayMgr.handleInput(polled, rxConfig);
+                xSemaphoreGive(stateMutex);
+            }
+        }
+
+        // 2. Lock Screen [ENTER] -> start, [CANCEL] -> stop
+        ControlPacket ctrlCopy{};
+        ReceiverConfig cfgCopy{};
+
+        if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE)
+        {
+            bool nowLockActive = (displayMgr.getMode() == MODE_LOCK_POSITION) &&
+                                 (displayMgr.getViewState() == VIEW_LIVE_DATA);
+
+            if (!wasLockActive && nowLockActive)
             {
                 isRunning = true;
                 motion.resetToHome();
-                Serial.println("[RX] START");
+                Serial.println("[RX] LOCK SCREEN START");
             }
-            else if (serialCmd == "stop")
+            else if (wasLockActive && !nowLockActive)
             {
                 isRunning = false;
+                motionSweep = false;
                 motion.resetToHome();
-                Serial.println("[RX] STOP -> Returning to Home (90, 30)");
+                latestRemoteCtrl = {};
+                Serial.println("[RX] LOCK SCREEN CANCEL -> STOP (90, 30)");
             }
-            else if (serialCmd.length() > 0)
-            {
-                Serial.println("[RX] Unknown command. Type 'start' or 'stop'");
-            }
-            serialCmd = "";
+            wasLockActive = nowLockActive;
+
+            ctrlCopy = latestRemoteCtrl;
+            cfgCopy = rxConfig;
+            xSemaphoreGive(stateMutex);
         }
-        else
+
+        // 3. Render OLED (~20 FPS)
+        displayMgr.render(ctrlCopy, emptyLocal, cfgCopy);
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task 2 (Priority 2, Core 1): Servo Dot-Finding & Tracking Only
+// ---------------------------------------------------------------------------
+void taskMotion(void *pvParameters)
+{
+    (void)pvParameters;
+    TickType_t lastWake = xTaskGetTickCount();
+
+    for (;;)
+    {
+        if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(5)) == pdTRUE)
         {
-            serialCmd += c;
+            sensor.update();
+            bool hitNow = sensor.isLaserHit();
+            if (txConnectedState && isRunning)
+            {
+                // Always follow TX's commanded RX angle (holds steady during TX_CENTERING,
+                // and executes ±10° probes during PHASE_RX_PROBE_PLUS / MINUS)
+                motionSweep = !latestRemoteCtrl.cvDetected;
+                motion.setTargetDegree(latestRemoteCtrl.panAngle, latestRemoteCtrl.tiltAngle);
+            }
+            else
+            {
+                motionSweep = false;
+            }
+
+            xSemaphoreGive(stateMutex);
         }
+
+        motion.update();
+        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(10));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Task 3 (Priority 1, Core 0): Wi-Fi / UDP Telemetry Exchange
+// ---------------------------------------------------------------------------
+void taskTelemetry(void *pvParameters)
+{
+    (void)pvParameters;
+    TickType_t lastWake = xTaskGetTickCount();
+
+    for (;;)
+    {
+        telemCtrl.updateTelemetry();
+
+        ControlPacket rxCtrl = telemCtrl.getRxData();
+        bool txConn = telemCtrl.isConnected(2000);
+
+        TelemetryPacket txTelem{};
+        if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE)
+        {
+            latestRemoteCtrl = rxCtrl;
+            txConnectedState = txConn;
+
+            txTelem.cmd = isRunning ? 1 : 0;
+            txTelem.unitMode = (uint8_t)rxConfig.unit_system;
+            txTelem.motorSweep = motionSweep;
+            txTelem.pitchDeg = 0.0f;
+            txTelem.laserHit = laserHitState;
+            xSemaphoreGive(stateMutex);
+        }
+
+        telemCtrl.setTxData(txTelem);
+        vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(50));
     }
 }
 
@@ -56,8 +167,17 @@ void setup()
 {
     Serial.begin(115200);
 
+    rxConfig.sound_enabled = true;
+    rxConfig.volume = 5;
+    rxConfig.unit_system = UNIT_CM;
+
+    stateMutex = xSemaphoreCreateMutex();
+    buttonQueue = xQueueCreate(10, sizeof(ButtonEvent));
+
     motion.init();
     sensor.init();
+    inputMgr.init(buttonQueue);
+    displayMgr.init();
 
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
@@ -79,57 +199,15 @@ void setup()
     }
 
     telemCtrl.begin();
-    Serial.println("[RX] Ready. Type 'start' or 'stop' in Serial Monitor.");
+
+    xTaskCreatePinnedToCore(taskInputUI, "TaskInputUI", 4096, nullptr, 3, nullptr, 1);
+    xTaskCreatePinnedToCore(taskMotion, "TaskMotion", 4096, nullptr, 2, nullptr, 1);
+    xTaskCreatePinnedToCore(taskTelemetry, "TaskTelem", 4096, nullptr, 1, nullptr, 0);
+
+    Serial.println("[RX] RTOS Ready. Press [ENTER] on LOCK screen to start, [CANCEL] to stop.");
 }
 
 void loop()
 {
-    handleSerialCommands();
-    sensor.update();
-
-    if (millis() - lastTelemMs >= 50)
-    {
-        lastTelemMs = millis();
-        telemCtrl.updateTelemetry();
-    }
-
-    float rxPitch = sensor.getPitch();
-    ControlPacket rxCtrl = telemCtrl.getRxData();
-    bool txConnected = telemCtrl.isConnected(2000);
-    bool detectedStatus = txConnected && rxCtrl.cvDetected;
-    float panAngle = rxCtrl.panAngle;
-    float tiltAngle = rxCtrl.tiltAngle;
-
-    if (txConnected && isRunning)
-    {
-        if (detectedStatus)
-        {
-            // Keep isRunning = true so TX stays active, just stop sweeping RX
-            if (motionSweep)
-            {
-                motionSweep = false;
-                Serial.println("Dot has been detected!!!");
-            }
-            motion.setTargetDegree(motion.getCurrentDegree());
-        }
-        else
-        {
-            motionSweep = true;
-            motion.setTargetDegree(panAngle, tiltAngle);
-        }
-    }
-    else
-    {
-        motionSweep = false;
-    }
-
-    TelemetryPacket txTelem{};
-    txTelem.cmd = isRunning ? 1 : 0; // Keep 1 while locked so TX continues fine-centering
-    txTelem.unitMode = 1;            // cm
-    txTelem.motorSweep = motionSweep;
-    txTelem.pitchDeg = rxPitch;
-    txTelem.laserHit = sensor.isLaserHit();
-    telemCtrl.setTxData(txTelem);
-
-    motion.update();
+    vTaskDelay(pdMS_TO_TICKS(1000));
 }

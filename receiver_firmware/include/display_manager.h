@@ -33,6 +33,7 @@ public:
     // Expose active mode/state so main.cpp can start/stop tracking from the OLED buttons too
     bool isMeasuring() const { return current_mode != MODE_SETTINGS && current_view == VIEW_LIVE_DATA; }
     ScreenMode getMode() const { return current_mode; }
+    ViewState getViewState() const { return current_view; }
 
 private:
     Adafruit_SH1106G display;
