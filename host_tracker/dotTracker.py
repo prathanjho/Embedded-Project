@@ -127,8 +127,6 @@ class MinimalTracker:
         contrast = float(np.mean(samples) - center_val)
         return (contrast > 38.0 and center_val < 165.0), contrast
 
-        
-
     def extract(self, frame):
         """Returns (detected, err_x_deg, err_y_deg, yaw_skew, debug_frame, log_row)."""
         h, w = frame.shape[:2]
@@ -158,14 +156,13 @@ class MinimalTracker:
                 drop_circ += 1
                 continue
             circ = 4 * np.pi * area / (perim * perim)
-            # Inside extract() contour loop:
             if circ < 0.68:
                 drop_circ += 1
                 continue
             _, radius = cv2.minEnclosingCircle(cnt)
             fill = area / max(np.pi * radius * radius, 1e-5)
             if not (1.5 <= radius <= 35.0) or fill < 0.68:
-                drop_circ += 1  
+                drop_circ += 1
                 continue
             M = cv2.moments(cnt)
             if M["m00"] == 0:
@@ -197,7 +194,8 @@ class MinimalTracker:
         best_metrics = {}
         last_reject = "need 4 cands"
 
-        top_cands = sorted(circles, key=lambda c: c["contrast"], reverse=True)[:14]
+        # Limit to top 8 candidates (70 combos vs 1001) to keep frame processing under 8ms
+        top_cands = sorted(circles, key=lambda c: c["contrast"], reverse=True)[:8]
 
         for combo in combinations(top_cands, 4):
             group = sorted(combo, key=lambda c: c["area"], reverse=True)
@@ -290,7 +288,7 @@ class MinimalTracker:
         left_edge = math.hypot(p1["x"] - p0["x"], p1["y"] - p0["y"])
         right_edge = math.hypot(p3["x"] - p2["x"], p3["y"] - p2["y"])
         raw_skew = (left_edge - right_edge) / max(left_edge, right_edge, 1e-5)
-        self.smooth_yaw_skew = 0.35 * raw_skew + 0.65 * self.smooth_yaw_skew
+        self.smooth_yaw_skew = 0.50 * raw_skew + 0.50 * self.smooth_yaw_skew
         yaw_skew = round(self.smooth_yaw_skew, 3)
 
         if yaw_skew > YAW_SKEW_TOLERANCE:
@@ -375,7 +373,6 @@ def main():
             "min_s", "aspect", "r_over_s", "min_circ",
             "min_contrast", "plate_lum", "quad_cx", "quad_cy", "yaw_skew"
         ])
-        f.flush()
 
         while True:
             latest_jpeg = None
@@ -417,9 +414,6 @@ def main():
                     sock.sendto(struct.pack("<Bfff", int(detected), errXDeg, errYDeg, yawSkew), latest_sender)
 
                     writer.writerow([f"{time.time():.3f}", frame_num] + log_row)
-                    if frame_num % 10 == 0:
-                        f.flush()
-
                     cv2.imshow("ESP32-CAM Minimal Tracker", debugFrame)
 
             key = cv2.waitKey(1) & 0xFF

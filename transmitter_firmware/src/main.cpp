@@ -15,45 +15,44 @@ TelemetryControl telemCtrl;
 
 volatile bool otaInProgress = false;
 
+constexpr float RX_FIXED_TILT_DEG = 30.0f;
+
 float panAngleTransmitter = 90.0f;
 float tiltAngleTransmitter = 30.0f;
 float panAngleReceiver = 90.0f;
-float tiltAngleReceiver = 30.0f;
+float tiltAngleReceiver = RX_FIXED_TILT_DEG;
 
 bool processComplete = false;
-
 uint32_t settleUntilMs = 0;
 
-struct SearchPoint
-{
-    float txPan;
-    float txTilt;
-    float rxPan;
-    float rxTilt;
-};
+// 8 RX headings x (4 TX pan x 3 TX tilt = 12 TX points) = 96 steps
+const float TX_PAN_STOPS[] = {30.0f, 65.0f, 100.0f, 135.0f};                              // 35° spacing fits 62.2° H-FOV
+const float TX_TILT_STOPS[] = {30.0f, 55.0f, 80.0f};                                      // Starts at 30° first, 25° spacing covers V-FOV
+const float RX_PAN_STOPS[] = {90.0f, 75.0f, 30.0f, 45.0f, 60.0f, 120.0f, 135.0f, 150.0f}; // Center first, then left/right
 
-// 3 RX headings (90°, 45°, 135°) x 12 wide-FOV TX serpentine points = 36 steps (~10 sec max)
-const float TX_PAN_STOPS[] = {25.0f, 65.0f, 115.0f, 145.0f};        // 45-50° spacing fits 62.2° H-FOV
-const float TX_TILT_STOPS[] = {15.0f, 45.0f, 75.0f};                // 30° spacing fits 48.8° V-FOV
-const float RX_PAN_STOPS[] = {90.0f, 30.0f, 60.0f, 120.0f, 150.0f}; // Center first, then left/right
 int searchStepIdx = 0;
 constexpr int RX_STOP_COUNT = sizeof(RX_PAN_STOPS) / sizeof(RX_PAN_STOPS[0]);
-constexpr int TOTAL_SEARCH_STEPS = 4 * 3 * RX_STOP_COUNT;
+constexpr int TX_PAN_COUNT = sizeof(TX_PAN_STOPS) / sizeof(TX_PAN_STOPS[0]);    // 4
+constexpr int TX_TILT_COUNT = sizeof(TX_TILT_STOPS) / sizeof(TX_TILT_STOPS[0]); // 3
+constexpr int TX_GRID_POINTS = TX_PAN_COUNT * TX_TILT_COUNT;                    // 12
+constexpr int TOTAL_SEARCH_STEPS = TX_GRID_POINTS * RX_STOP_COUNT;              // 96
+
+constexpr float YAW_SKEW_TOL = 0.06f; // Matches YAW_SKEW_TOLERANCE in dotTracker.py
 
 enum AlignPhase
 {
     PHASE_SEARCH = 0,
     PHASE_TX_CENTERING,
-    PHASE_RX_PROBE_PLUS,
-    PHASE_RX_PROBE_MINUS,
+    PHASE_RX_ALIGN,
     PHASE_ALIGNED
 };
 
 AlignPhase alignPhase = PHASE_SEARCH;
-float bestRxPan = 90.0f;
-float baselineDistMm = -1.0f;
-float probePlusDistMm = -1.0f;
-uint32_t phaseTimerMs = 0;
+uint8_t alignedStableCount = 0;
+uint32_t txAlignCooldownMs = 0;
+uint32_t rxStepCooldownMs = 0;
+uint32_t rxAlignStartMs = 0;
+uint32_t alignSettleUntilMs = 0;
 
 float panAngleTranslate(float panAngle)
 {
@@ -64,11 +63,11 @@ float panAngleTranslate(float panAngle)
     return panAngle;
 }
 
-float tiltAngleTranslate(float tiltAngle, bool isTransmitter)
+float tiltAngleTranslate(float tiltAngle)
 {
-    float minDeg = isTransmitter ? 10.0f : 0.0f;
-    float maxDeg = isTransmitter ? 90.0f : 60.0f;
-    float span = maxDeg - minDeg;
+    const float minDeg = 10.0f;
+    const float maxDeg = 90.0f;
+    const float span = maxDeg - minDeg;
 
     while (tiltAngle < minDeg)
         tiltAngle += span;
@@ -85,10 +84,15 @@ void resetSearchState()
     panAngleTransmitter = home.Pan;
     tiltAngleTransmitter = home.Tilt;
     panAngleReceiver = home.Pan;
-    tiltAngleReceiver = home.Tilt;
+    tiltAngleReceiver = RX_FIXED_TILT_DEG;
 
     alignPhase = PHASE_SEARCH;
     searchStepIdx = 0;
+    alignedStableCount = 0;
+    txAlignCooldownMs = 0;
+    rxStepCooldownMs = 0;
+    rxAlignStartMs = 0;
+    alignSettleUntilMs = 0;
     processComplete = false;
 
     settleUntilMs = millis() + 200;
@@ -102,21 +106,16 @@ void initOTA()
                        {
         otaInProgress = true;
         motion.setLaserState(false);
-        motion.holdCurrentPosition();
-        Serial.println("\n[OTA] Update started..."); });
-
-    ArduinoOTA.onEnd([]()
-                     { Serial.println("\n[OTA] Complete! Rebooting..."); });
+        motion.holdCurrentPosition(); });
 
     ArduinoOTA.onError([](ota_error_t error)
                        {
+        (void)error;
         otaInProgress = false;
         motion.alterLock();
-        motion.setLaserState(true);
-        Serial.printf("[OTA] Error[%u]\n", error); });
+        motion.setLaserState(true); });
 
     ArduinoOTA.begin();
-    Serial.println("[OTA] Ready");
 }
 
 void setup()
@@ -148,31 +147,6 @@ void loop()
     TelemetryPacket rxTelem = telemCtrl.getRxData();
     bool receiverActive = telemCtrl.isConnected(2000) && (rxTelem.cmd != 0);
 
-    bool laserNeeded = receiverActive && !processComplete;
-    motion.setLaserState(laserNeeded);
-
-    static uint32_t lastIdleCamMs = 0;
-    static bool wasStreamingFast = false;
-    bool streamFast = receiverActive && !processComplete;
-
-    if (streamFast)
-    {
-        if (!wasStreamingFast)
-        {
-            // Flush 2 old DMA frames when waking up from 1 FPS idle
-            cameraStream.update();
-            cameraStream.update();
-        }
-        cameraStream.update();
-    }
-    else if (millis() - lastIdleCamMs >= 1000)
-    {
-        // 1 FPS heartbeat keeps OV2640 DMA & Python UDP socket alive (~200 mA saved)
-        lastIdleCamMs = millis();
-        cameraStream.update();
-    }
-    wasStreamingFast = streamFast;
-
     bool detected = false;
     float errXDeg = 0.0f;
     float errYDeg = 0.0f;
@@ -185,7 +159,7 @@ void loop()
         if (wasActive)
         {
             resetSearchState();
-            Serial.println("[TX] Stopped -> Reset Home");
+            Serial.println("[TX] Stopped");
         }
         wasActive = false;
         lastDetected = false;
@@ -195,18 +169,35 @@ void loop()
         if (!wasActive)
         {
             resetSearchState();
-            Serial.println("[TX] Started -> Searching");
+            Serial.println("[TX] Started");
         }
         wasActive = true;
+
+        if (rxTelem.laserHit && alignPhase == PHASE_ALIGNED && (millis() >= alignSettleUntilMs) && !processComplete)
+        {
+            processComplete = true;
+            Serial.println("[TX] LOCKED");
+        }
+    }
+
+    bool laserNeeded = receiverActive && !processComplete;
+    motion.setLaserState(laserNeeded);
+
+    static uint32_t lastIdleCamMs = 0;
+    bool streamFast = receiverActive && !processComplete;
+
+    if (streamFast)
+    {
+        cameraStream.update();
+    }
+    else if (millis() - lastIdleCamMs >= 1000)
+    {
+        lastIdleCamMs = millis();
+        cameraStream.update();
     }
 
     static uint8_t missCount = 0;
 
-    processComplete = true;
-    alignPhase = PHASE_ALIGNED;
-    Serial.println("[TX] LASER HIT CONFIRMED -> Process Complete! Holding position.");
-
-    // 2. Only search, center, or probe while processComplete is false
     if (receiverActive && !processComplete && cameraStream.readTrackingCommand(detected, errXDeg, errYDeg, yawSkew))
     {
         if (detected)
@@ -217,25 +208,39 @@ void loop()
             if (alignPhase == PHASE_SEARCH)
             {
                 alignPhase = PHASE_TX_CENTERING;
-                bestRxPan = panAngleReceiver;
-                Serial.println("[TX] Target locked -> PHASE_TX_CENTERING");
+                alignedStableCount = 0;
+                txAlignCooldownMs = millis() + 60;
+                Serial.println("[TX] Target found -> PHASE_TX_CENTERING");
             }
 
             MotionService::DegreePosition cur = motion.getCurrentDegree();
             MotionService::DegreePosition tgt = motion.getTargetDegree();
-            bool txSettled = (fabsf(cur.Pan - tgt.Pan) <= (MIN_STEP_DEG + 0.1f)) &&
-                             (fabsf(cur.Tilt - tgt.Tilt) <= (MIN_STEP_DEG + 0.1f));
-            bool txCentered = txSettled && (fabsf(errXDeg) <= 0.8f) && (fabsf(errYDeg) <= 0.8f);
+            bool txSettled = (fabsf(cur.Pan - tgt.Pan) <= (MIN_STEP_DEG + 0.3f)) &&
+                             (fabsf(cur.Tilt - tgt.Tilt) <= (MIN_STEP_DEG + 0.3f));
+            bool txCentered = txSettled && (fabsf(errXDeg) <= 1.5f) && (fabsf(errYDeg) <= 1.5f);
 
-            if (txSettled && !txCentered)
+            if (txSettled && !txCentered && (millis() >= txAlignCooldownMs))
             {
-                float gainX = (fabsf(errXDeg) > 4.0f) ? 0.35f : 0.18f;
-                float gainY = (fabsf(errYDeg) > 4.0f) ? 0.35f : 0.18f;
+                float gainX = (fabsf(errXDeg) > 6.0f) ? 0.38f : 0.24f;
+                float gainY = (fabsf(errYDeg) > 6.0f) ? 0.38f : 0.24f;
 
-                if (fabsf(errXDeg) > 0.6f)
-                    panAngleTransmitter = constrain(panAngleTransmitter - errXDeg * gainX, 0.0f, 180.0f);
-                if (fabsf(errYDeg) > 0.6f)
-                    tiltAngleTransmitter = constrain(tiltAngleTransmitter - errYDeg * gainY, 10.0f, 90.0f);
+                if (fabsf(errXDeg) > 1.5f)
+                {
+                    float stepX = errXDeg * gainX;
+                    if (fabsf(stepX) < 0.6f)
+                        stepX = (errXDeg > 0.0f) ? 0.6f : -0.6f;
+                    panAngleTransmitter = constrain(panAngleTransmitter - stepX, 0.0f, 180.0f);
+                }
+
+                if (fabsf(errYDeg) > 1.5f)
+                {
+                    float stepY = errYDeg * gainY;
+                    if (fabsf(stepY) < 0.6f)
+                        stepY = (errYDeg > 0.0f) ? 0.6f : -0.6f;
+                    tiltAngleTransmitter = constrain(tiltAngleTransmitter - stepY, 10.0f, 90.0f);
+                }
+
+                txAlignCooldownMs = millis() + 65;
             }
 
             float curDistMm = sensor.isDistanceValid() ? sensor.getDistance(DistanceUnit::MM) : -1.0f;
@@ -245,90 +250,91 @@ void loop()
             case PHASE_TX_CENTERING:
                 if (txCentered)
                 {
-                    if (curDistMm > 50.0f)
-                    {
-                        alignPhase = PHASE_ALIGNED;
-                        Serial.println("[TX] ToF distance valid -> PHASE_ALIGNED");
-                    }
-                    else
-                    {
-                        baselineDistMm = curDistMm;
-                        bestRxPan = panAngleReceiver;
-                        panAngleReceiver = constrain(bestRxPan + 10.0f, 0.0f, 180.0f);
-                        phaseTimerMs = millis() + 450;
-                        alignPhase = PHASE_RX_PROBE_PLUS;
-                        Serial.println("[TX] Probing RX +10 deg");
-                    }
+                    alignPhase = PHASE_RX_ALIGN;
+                    alignedStableCount = 0;
+                    rxAlignStartMs = millis();
+                    rxStepCooldownMs = millis() + 120;
+                    Serial.printf("[TX] Centered -> PHASE_RX_ALIGN (dist=%.1f mm)\n", curDistMm);
                 }
                 break;
 
-            case PHASE_RX_PROBE_PLUS:
-                if (millis() >= phaseTimerMs && txCentered)
+            case PHASE_RX_ALIGN:
+                if (txSettled && fabsf(errXDeg) <= 2.5f && fabsf(errYDeg) <= 2.5f)
                 {
-                    probePlusDistMm = curDistMm;
-                    if (probePlusDistMm > 50.0f)
+                    bool yawAligned = (fabsf(yawSkew) <= (YAW_SKEW_TOL * 1.5f));
+                    bool yawTimedOut = (millis() - rxAlignStartMs) >= 2500;
+
+                    if (txCentered && (yawAligned || yawTimedOut) && curDistMm > 50.0f)
                     {
-                        bestRxPan = panAngleReceiver;
-                        alignPhase = PHASE_ALIGNED;
-                        Serial.println("[TX] RX +10 deg aligned!");
+                        alignedStableCount++;
+                        if (alignedStableCount >= 2)
+                        {
+                            alignPhase = PHASE_ALIGNED;
+                            alignedStableCount = 0;
+                            alignSettleUntilMs = millis() + 300;
+                            Serial.printf("[TX] Aligned -> PHASE_ALIGNED (dist=%.1f mm, skew=%.3f)\n",
+                                          curDistMm, yawSkew);
+                        }
                     }
                     else
                     {
-                        panAngleReceiver = constrain(bestRxPan - 10.0f, 0.0f, 180.0f);
-                        phaseTimerMs = millis() + 450;
-                        alignPhase = PHASE_RX_PROBE_MINUS;
-                        Serial.println("[TX] Probing RX -10 deg");
+                        alignedStableCount = 0;
+                        if (millis() >= rxStepCooldownMs && !yawAligned)
+                        {
+                            float rxPanStep = constrain(yawSkew * 12.0f, -3.0f, 3.0f);
+                            if (fabsf(rxPanStep) < 1.0f)
+                                rxPanStep = (yawSkew > 0.0f) ? 1.0f : -1.0f;
+                            panAngleReceiver = constrain(panAngleReceiver + rxPanStep, 0.0f, 180.0f);
+                            rxStepCooldownMs = millis() + 200;
+                        }
                     }
-                }
-                break;
-
-            case PHASE_RX_PROBE_MINUS:
-                if (millis() >= phaseTimerMs && txCentered)
-                {
-                    if (curDistMm > 50.0f)
-                        bestRxPan = panAngleReceiver;
-                    else
-                        panAngleReceiver = bestRxPan;
-
-                    alignPhase = PHASE_ALIGNED;
-                    Serial.println("[TX] Holding best RX angle");
                 }
                 break;
 
             case PHASE_ALIGNED:
+                if (millis() >= alignSettleUntilMs && curDistMm > 50.0f)
+                {
+                    processComplete = true;
+                    Serial.printf("[TX] LOCKED & COMPLETE (dist=%.1f mm)\n", curDistMm);
+                }
+                break;
+
             default:
                 break;
             }
         }
         else
         {
-            if (lastDetected && (++missCount >= 4))
+            uint8_t maxMissAllowed = (alignPhase == PHASE_SEARCH) ? 6 : 25;
+            if (lastDetected && (++missCount >= maxMissAllowed))
             {
                 lastDetected = false;
                 alignPhase = PHASE_SEARCH;
+                alignedStableCount = 0;
             }
 
-            if (!lastDetected)
+            if (!lastDetected && alignPhase == PHASE_SEARCH)
             {
                 MotionService::DegreePosition cur = motion.getCurrentDegree();
                 MotionService::DegreePosition tgt = motion.getTargetDegree();
-                bool servoSettled = (fabsf(cur.Pan - tgt.Pan) <= MIN_STEP_DEG) &&
-                                    (fabsf(cur.Tilt - tgt.Tilt) <= MIN_STEP_DEG) &&
-                                    (millis() >= settleUntilMs);
-                if (servoSettled)
+                bool withinTol = (fabsf(cur.Pan - tgt.Pan) <= (MIN_STEP_DEG + 0.5f)) &&
+                                 (fabsf(cur.Tilt - tgt.Tilt) <= (MIN_STEP_DEG + 0.5f));
+                bool timedOut = (millis() >= settleUntilMs + 600);
+
+                if ((withinTol || timedOut) && (millis() >= settleUntilMs))
                 {
-                    int rxIdx = searchStepIdx / 12;
-                    int rem = searchStepIdx % 12;
-                    int tiltIdx = rem / 4;
-                    int panIdx = rem % 4;
+                    int rxIdx = searchStepIdx / TX_GRID_POINTS;
+                    int rem = searchStepIdx % TX_GRID_POINTS;
+                    int tiltIdx = rem / TX_PAN_COUNT;
+                    int panIdx = rem % TX_PAN_COUNT;
 
                     if (tiltIdx % 2 == 1)
-                        panIdx = 3 - panIdx;
+                        panIdx = (TX_PAN_COUNT - 1) - panIdx;
 
                     panAngleTransmitter = TX_PAN_STOPS[panIdx];
                     tiltAngleTransmitter = TX_TILT_STOPS[tiltIdx];
                     panAngleReceiver = RX_PAN_STOPS[rxIdx];
-                    tiltAngleReceiver = 30.0f;
+                    tiltAngleReceiver = RX_FIXED_TILT_DEG;
 
                     searchStepIdx = (searchStepIdx + 1) % TOTAL_SEARCH_STEPS;
                     settleUntilMs = millis() + ((rem == 0) ? 2000 : 1000);
@@ -338,15 +344,18 @@ void loop()
     }
 
     float cmdTxPan = lastDetected ? panAngleTransmitter : panAngleTranslate(panAngleTransmitter);
-    float cmdTxTilt = lastDetected ? tiltAngleTransmitter : tiltAngleTranslate(tiltAngleTransmitter, true);
+    float cmdTxTilt = lastDetected ? tiltAngleTransmitter : tiltAngleTranslate(tiltAngleTransmitter);
     float cmdRxPan = panAngleTranslate(panAngleReceiver);
-    float cmdRxTilt = tiltAngleTranslate(tiltAngleReceiver, false);
+    float cmdRxTilt = RX_FIXED_TILT_DEG;
+
+    bool readyToLock = (alignPhase == PHASE_ALIGNED) && (millis() >= alignSettleUntilMs);
+    float validDistMm = sensor.isDistanceValid() ? sensor.getDistance(DistanceUnit::MM) : -1.0f;
 
     ControlPacket txCtrl{};
     txCtrl.cameraState = true;
-    txCtrl.cvDetected = lastDetected || processComplete;
-    txCtrl.isPossible = true;
-    txCtrl.distance = lastDetected ? (sensor.isDistanceValid() ? sensor.getDistance(DistanceUnit::MM) : 1.0f) : -1.0f;
+    txCtrl.cvDetected = lastDetected || readyToLock || processComplete;
+    txCtrl.isPossible = lastDetected || readyToLock;
+    txCtrl.distance = (lastDetected || readyToLock || processComplete) ? validDistMm : -1.0f;
     txCtrl.pitchDeg = sensor.getPitch();
     txCtrl.rollDeg = sensor.getRoll();
     txCtrl.yawSkew = yawSkew;

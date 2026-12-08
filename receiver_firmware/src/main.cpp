@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <ESPmDNS.h>
+#include "secrets.h"
 #include "gpio_config.h"
 #include "system_types.h"
 #include "motion_service.h"
@@ -8,12 +9,14 @@
 #include "display_manager.h"
 #include "input_manager.h"
 #include "sensor_service.h"
+#include "cloud_service.h"
 
 MotionService motion;
 TelemetryControl telemCtrl;
 DisplayManager displayMgr;
 InputManager inputMgr;
 SensorService sensor;
+CloudService cloudSvc;
 
 SemaphoreHandle_t stateMutex = nullptr;
 QueueHandle_t buttonQueue = nullptr;
@@ -26,31 +29,8 @@ LocalSensorsData localSensors{};
 bool isRunning = false;
 bool motionSweep = false;
 bool txConnectedState = false;
-bool laserHitState = false;
 bool hasLockedMeasurement = false;
 
-float convertFromMm(float distMm, uint8_t unitMode, const char *&unitLabel)
-{
-    switch ((UnitSystem)unitMode)
-    {
-    case UNIT_MM:
-        unitLabel = "mm";
-        return distMm;
-    case UNIT_M:
-        unitLabel = "m";
-        return distMm / 1000.0f;
-    case UNIT_INCH:
-        unitLabel = "in";
-        return distMm / 25.4f;
-    case UNIT_FT:
-        unitLabel = "ft";
-        return distMm / 304.8f;
-    case UNIT_CM:
-    default:
-        unitLabel = "cm";
-        return distMm / 10.0f;
-    }
-}
 // ---------------------------------------------------------------------------
 // Task 1 (Priority 3, Core 1): Buttons + Lock State + OLED UI
 // ---------------------------------------------------------------------------
@@ -61,7 +41,6 @@ void taskInputUI(void *pvParameters)
 
     for (;;)
     {
-        // 1. Handle ISR CANCEL event & polled buttons
         ButtonEvent ev = BTN_NONE;
         while (xQueueReceive(buttonQueue, &ev, 0) == pdTRUE)
         {
@@ -82,7 +61,6 @@ void taskInputUI(void *pvParameters)
             }
         }
 
-        // 2. Lock Screen [ENTER] -> start, [CANCEL] -> stop, [ENTER after lock] -> Send
         ControlPacket displayCtrl{};
         LocalSensorsData localCopy{};
         ReceiverConfig cfgCopy{};
@@ -98,6 +76,7 @@ void taskInputUI(void *pvParameters)
                 isRunning = true;
                 hasLockedMeasurement = false;
                 lockedMeasurement = {};
+                latestRemoteCtrl = {};
                 motion.resetToHome();
                 Serial.println("[RX] LOCK SCREEN START");
             }
@@ -118,7 +97,6 @@ void taskInputUI(void *pvParameters)
                 triggerBlynkSend = true;
             }
 
-            // Show frozen measurement once locked; otherwise show live telemetry
             displayCtrl = hasLockedMeasurement ? lockedMeasurement : latestRemoteCtrl;
             localSensors.laser_hit = hasLockedMeasurement;
             localCopy = localSensors;
@@ -129,12 +107,10 @@ void taskInputUI(void *pvParameters)
 
         if (triggerBlynkSend)
         {
-            // TODO: Push displayCtrl.distance, displayCtrl.pitchDeg, displayCtrl.rollDeg to Blynk
-            Serial.printf("[RX] Sending Locked Data -> Dist: %.1f mm | Pitch: %.1f | Roll: %.1f\n",
-                          displayCtrl.distance, displayCtrl.pitchDeg, displayCtrl.rollDeg);
+            // Push locked measurement to store-and-forward queue with notification enabled
+            cloudSvc.queueMeasurement(displayCtrl, localCopy, true);
         }
 
-        // 3. Render OLED (~20 FPS)
         displayMgr.render(displayCtrl, localCopy, cfgCopy);
         vTaskDelay(pdMS_TO_TICKS(50));
     }
@@ -150,22 +126,19 @@ void taskMotion(void *pvParameters)
 
     for (;;)
     {
-        // Read sensors outside mutex so I2C/ADC never stalls UI or telemetry
         sensor.update();
-        bool hitNow = sensor.isLaserHit();
         float rxPitch = sensor.getPitch();
         float rxRoll = sensor.getRoll();
         int batPct = sensor.getBatteryPercentage();
 
         if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(5)) == pdTRUE)
         {
-            laserHitState = hitNow;
             localSensors.pitch_deg = rxPitch;
             localSensors.roll_deg = rxRoll;
-            // Convert 0-100% back to 6.4V-8.4V if UI_DEMO_MODE is 0
+            localSensors.battery_percent = (uint8_t)batPct;
             localSensors.battery_voltage = 6.4f + (batPct / 100.0f) * 2.0f;
 
-            if (txConnectedState && isRunning && !hasLockedMeasurement)
+            if (txConnectedState && isRunning && !hasLockedMeasurement && latestRemoteCtrl.cameraState)
             {
                 motionSweep = !latestRemoteCtrl.cvDetected;
                 motion.setTargetDegree(latestRemoteCtrl.panAngle, latestRemoteCtrl.tiltAngle);
@@ -184,7 +157,7 @@ void taskMotion(void *pvParameters)
 }
 
 // ---------------------------------------------------------------------------
-// Task 3 (Priority 1, Core 0): Wi-Fi / UDP Telemetry Exchange
+// Task 3 (Priority 1, Core 0): Wi-Fi / UDP Telemetry + Blynk Cloud Sync
 // ---------------------------------------------------------------------------
 void taskTelemetry(void *pvParameters)
 {
@@ -225,6 +198,8 @@ void taskTelemetry(void *pvParameters)
                 lockedMeasurement.cvDetected = true;
                 hasLockedMeasurement = true;
                 validLockCount = 0;
+                Serial.printf("[RX] LOCKED ON CV+TOF -> Dist: %.1f mm | Pitch: %.1f | Roll: %.1f\n",
+                              lockedMeasurement.distance, lockedMeasurement.pitchDeg, lockedMeasurement.rollDeg);
             }
 
             txTelem.cmd = isRunning ? 1 : 0;
@@ -236,6 +211,10 @@ void taskTelemetry(void *pvParameters)
         }
 
         telemCtrl.setTxData(txTelem);
+
+        // Flush queued records & process Blynk TLS on Core 0
+        cloudSvc.update();
+
         vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(50));
     }
 }
@@ -276,10 +255,11 @@ void setup()
     }
 
     telemCtrl.begin();
+    cloudSvc.begin(BLYNK_AUTH_TOKEN);
 
     xTaskCreatePinnedToCore(taskInputUI, "TaskInputUI", 4096, nullptr, 3, nullptr, 1);
     xTaskCreatePinnedToCore(taskMotion, "TaskMotion", 4096, nullptr, 2, nullptr, 1);
-    xTaskCreatePinnedToCore(taskTelemetry, "TaskTelem", 4096, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(taskTelemetry, "TaskTelem", 8192, nullptr, 1, nullptr, 0);
 
     Serial.println("[RX] RTOS Ready. Press [ENTER] on LOCK screen to start, [CANCEL] to stop.");
 }
