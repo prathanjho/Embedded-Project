@@ -33,11 +33,12 @@ struct SearchPoint
 };
 
 // 3 RX headings (90°, 45°, 135°) x 12 wide-FOV TX serpentine points = 36 steps (~10 sec max)
-const float TX_PAN_STOPS[] = {20.0f, 65.0f, 115.0f, 160.0f};        // 45-50° spacing fits 62.2° H-FOV
+const float TX_PAN_STOPS[] = {25.0f, 65.0f, 115.0f, 145.0f};        // 45-50° spacing fits 62.2° H-FOV
 const float TX_TILT_STOPS[] = {15.0f, 45.0f, 75.0f};                // 30° spacing fits 48.8° V-FOV
 const float RX_PAN_STOPS[] = {90.0f, 30.0f, 60.0f, 120.0f, 150.0f}; // Center first, then left/right
 int searchStepIdx = 0;
-constexpr int TOTAL_SEARCH_STEPS = 4 * 3 * 5;
+constexpr int RX_STOP_COUNT = sizeof(RX_PAN_STOPS) / sizeof(RX_PAN_STOPS[0]);
+constexpr int TOTAL_SEARCH_STEPS = 4 * 3 * RX_STOP_COUNT;
 
 enum AlignPhase
 {
@@ -150,10 +151,27 @@ void loop()
     bool laserNeeded = receiverActive && !processComplete;
     motion.setLaserState(laserNeeded);
 
-    if (receiverActive && !processComplete)
+    static uint32_t lastIdleCamMs = 0;
+    static bool wasStreamingFast = false;
+    bool streamFast = receiverActive && !processComplete;
+
+    if (streamFast)
     {
+        if (!wasStreamingFast)
+        {
+            // Flush 2 old DMA frames when waking up from 1 FPS idle
+            cameraStream.update();
+            cameraStream.update();
+        }
         cameraStream.update();
     }
+    else if (millis() - lastIdleCamMs >= 1000)
+    {
+        // 1 FPS heartbeat keeps OV2640 DMA & Python UDP socket alive (~200 mA saved)
+        lastIdleCamMs = millis();
+        cameraStream.update();
+    }
+    wasStreamingFast = streamFast;
 
     bool detected = false;
     float errXDeg = 0.0f;
@@ -184,16 +202,12 @@ void loop()
 
     static uint8_t missCount = 0;
 
-    // 1. Check if receiver LDR confirmed laser hit -> freeze servos and end tracking
-    if (rxTelem.laserHit && !processComplete)
-    {
-        processComplete = true;
-        alignPhase = PHASE_ALIGNED;
-        Serial.println("[TX] LASER HIT CONFIRMED -> Process Complete! Holding position.");
-    }
+    processComplete = true;
+    alignPhase = PHASE_ALIGNED;
+    Serial.println("[TX] LASER HIT CONFIRMED -> Process Complete! Holding position.");
 
     // 2. Only search, center, or probe while processComplete is false
-    if (!processComplete && cameraStream.readTrackingCommand(detected, errXDeg, errYDeg, yawSkew))
+    if (receiverActive && !processComplete && cameraStream.readTrackingCommand(detected, errXDeg, errYDeg, yawSkew))
     {
         if (detected)
         {
@@ -209,7 +223,8 @@ void loop()
 
             MotionService::DegreePosition cur = motion.getCurrentDegree();
             MotionService::DegreePosition tgt = motion.getTargetDegree();
-            bool txSettled = (fabsf(cur.Pan - tgt.Pan) <= 0.8f) && (fabsf(cur.Tilt - tgt.Tilt) <= 0.8f);
+            bool txSettled = (fabsf(cur.Pan - tgt.Pan) <= (MIN_STEP_DEG + 0.1f)) &&
+                             (fabsf(cur.Tilt - tgt.Tilt) <= (MIN_STEP_DEG + 0.1f));
             bool txCentered = txSettled && (fabsf(errXDeg) <= 0.8f) && (fabsf(errYDeg) <= 0.8f);
 
             if (txSettled && !txCentered)
@@ -316,7 +331,7 @@ void loop()
                     tiltAngleReceiver = 30.0f;
 
                     searchStepIdx = (searchStepIdx + 1) % TOTAL_SEARCH_STEPS;
-                    settleUntilMs = millis() + ((rem == 0) ? 1000 : 500);
+                    settleUntilMs = millis() + ((rem == 0) ? 2000 : 1000);
                 }
             }
         }

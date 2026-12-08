@@ -20,16 +20,39 @@ QueueHandle_t buttonQueue = nullptr;
 
 ReceiverConfig rxConfig{};
 ControlPacket latestRemoteCtrl{};
-LocalSensorsData emptyLocal{};
+ControlPacket lockedMeasurement{};
+LocalSensorsData localSensors{};
 
 bool isRunning = false;
 bool motionSweep = false;
 bool txConnectedState = false;
-
 bool laserHitState = false;
+bool hasLockedMeasurement = false;
 
+float convertFromMm(float distMm, uint8_t unitMode, const char *&unitLabel)
+{
+    switch ((UnitSystem)unitMode)
+    {
+    case UNIT_MM:
+        unitLabel = "mm";
+        return distMm;
+    case UNIT_M:
+        unitLabel = "m";
+        return distMm / 1000.0f;
+    case UNIT_INCH:
+        unitLabel = "in";
+        return distMm / 25.4f;
+    case UNIT_FT:
+        unitLabel = "ft";
+        return distMm / 304.8f;
+    case UNIT_CM:
+    default:
+        unitLabel = "cm";
+        return distMm / 10.0f;
+    }
+}
 // ---------------------------------------------------------------------------
-// Task 1 (Priority 3, Core 1): ISR Cancel Queue + Buttons + OLED Lock Screen
+// Task 1 (Priority 3, Core 1): Buttons + Lock State + OLED UI
 // ---------------------------------------------------------------------------
 void taskInputUI(void *pvParameters)
 {
@@ -59,9 +82,11 @@ void taskInputUI(void *pvParameters)
             }
         }
 
-        // 2. Lock Screen [ENTER] -> start, [CANCEL] -> stop
-        ControlPacket ctrlCopy{};
+        // 2. Lock Screen [ENTER] -> start, [CANCEL] -> stop, [ENTER after lock] -> Send
+        ControlPacket displayCtrl{};
+        LocalSensorsData localCopy{};
         ReceiverConfig cfgCopy{};
+        bool triggerBlynkSend = false;
 
         if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(10)) == pdTRUE)
         {
@@ -71,6 +96,8 @@ void taskInputUI(void *pvParameters)
             if (!wasLockActive && nowLockActive)
             {
                 isRunning = true;
+                hasLockedMeasurement = false;
+                lockedMeasurement = {};
                 motion.resetToHome();
                 Serial.println("[RX] LOCK SCREEN START");
             }
@@ -78,25 +105,43 @@ void taskInputUI(void *pvParameters)
             {
                 isRunning = false;
                 motionSweep = false;
-                motion.resetToHome();
+                hasLockedMeasurement = false;
+                lockedMeasurement = {};
                 latestRemoteCtrl = {};
+                motion.resetToHome();
                 Serial.println("[RX] LOCK SCREEN CANCEL -> STOP (90, 30)");
             }
             wasLockActive = nowLockActive;
 
-            ctrlCopy = latestRemoteCtrl;
+            if (displayMgr.consumeSendRequest() && hasLockedMeasurement)
+            {
+                triggerBlynkSend = true;
+            }
+
+            // Show frozen measurement once locked; otherwise show live telemetry
+            displayCtrl = hasLockedMeasurement ? lockedMeasurement : latestRemoteCtrl;
+            localSensors.laser_hit = hasLockedMeasurement;
+            localCopy = localSensors;
             cfgCopy = rxConfig;
+
             xSemaphoreGive(stateMutex);
         }
 
+        if (triggerBlynkSend)
+        {
+            // TODO: Push displayCtrl.distance, displayCtrl.pitchDeg, displayCtrl.rollDeg to Blynk
+            Serial.printf("[RX] Sending Locked Data -> Dist: %.1f mm | Pitch: %.1f | Roll: %.1f\n",
+                          displayCtrl.distance, displayCtrl.pitchDeg, displayCtrl.rollDeg);
+        }
+
         // 3. Render OLED (~20 FPS)
-        displayMgr.render(ctrlCopy, emptyLocal, cfgCopy);
+        displayMgr.render(displayCtrl, localCopy, cfgCopy);
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 }
 
 // ---------------------------------------------------------------------------
-// Task 2 (Priority 2, Core 1): Servo Dot-Finding & Tracking Only
+// Task 2 (Priority 2, Core 1): Sensors + Servo Tracking
 // ---------------------------------------------------------------------------
 void taskMotion(void *pvParameters)
 {
@@ -105,14 +150,23 @@ void taskMotion(void *pvParameters)
 
     for (;;)
     {
+        // Read sensors outside mutex so I2C/ADC never stalls UI or telemetry
+        sensor.update();
+        bool hitNow = sensor.isLaserHit();
+        float rxPitch = sensor.getPitch();
+        float rxRoll = sensor.getRoll();
+        int batPct = sensor.getBatteryPercentage();
+
         if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(5)) == pdTRUE)
         {
-            sensor.update();
-            bool hitNow = sensor.isLaserHit();
-            if (txConnectedState && isRunning)
+            laserHitState = hitNow;
+            localSensors.pitch_deg = rxPitch;
+            localSensors.roll_deg = rxRoll;
+            // Convert 0-100% back to 6.4V-8.4V if UI_DEMO_MODE is 0
+            localSensors.battery_voltage = 6.4f + (batPct / 100.0f) * 2.0f;
+
+            if (txConnectedState && isRunning && !hasLockedMeasurement)
             {
-                // Always follow TX's commanded RX angle (holds steady during TX_CENTERING,
-                // and executes ±10° probes during PHASE_RX_PROBE_PLUS / MINUS)
                 motionSweep = !latestRemoteCtrl.cvDetected;
                 motion.setTargetDegree(latestRemoteCtrl.panAngle, latestRemoteCtrl.tiltAngle);
             }
@@ -136,6 +190,7 @@ void taskTelemetry(void *pvParameters)
 {
     (void)pvParameters;
     TickType_t lastWake = xTaskGetTickCount();
+    uint8_t validLockCount = 0;
 
     for (;;)
     {
@@ -150,11 +205,33 @@ void taskTelemetry(void *pvParameters)
             latestRemoteCtrl = rxCtrl;
             txConnectedState = txConn;
 
+            if (!isRunning || hasLockedMeasurement)
+            {
+                validLockCount = 0;
+            }
+            else if (rxCtrl.cvDetected && rxCtrl.distance > 50.0f)
+            {
+                if (validLockCount < 3)
+                    validLockCount++;
+            }
+            else
+            {
+                validLockCount = 0;
+            }
+
+            if (isRunning && (validLockCount >= 3) && !hasLockedMeasurement)
+            {
+                lockedMeasurement = rxCtrl;
+                lockedMeasurement.cvDetected = true;
+                hasLockedMeasurement = true;
+                validLockCount = 0;
+            }
+
             txTelem.cmd = isRunning ? 1 : 0;
             txTelem.unitMode = (uint8_t)rxConfig.unit_system;
             txTelem.motorSweep = motionSweep;
-            txTelem.pitchDeg = 0.0f;
-            txTelem.laserHit = laserHitState;
+            txTelem.pitchDeg = localSensors.pitch_deg;
+            txTelem.laserHit = hasLockedMeasurement;
             xSemaphoreGive(stateMutex);
         }
 

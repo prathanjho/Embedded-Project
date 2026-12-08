@@ -8,7 +8,8 @@ SensorService::SensorService() : pitchState({0.0f, 0.0f}),
                                  pitch(0.0f),
                                  roll(0.0f),
                                  lastWake(0),
-                                 ambientBaseline(0.0f)
+                                 ambientBaseline(0.0f),
+                                 battersPercentage(0)
 
 {
 }
@@ -188,6 +189,7 @@ void SensorService::init()
     resetMPUTime();
 
     initLDR();
+    updateBatteryPercentage();
 }
 
 void SensorService::updateLDR()
@@ -210,7 +212,7 @@ void SensorService::updateLDR()
     }
 }
 
-float readBatteryVoltage()
+float SensorService::readBatteryVoltage()
 {
     uint32_t sumMv = 0;
     for (int i = 0; i < 16; i++)
@@ -221,7 +223,7 @@ float readBatteryVoltage()
     return pinVolts * DIVIDER_RATIO * CALIBRATION_FACTOR;
 }
 
-int voltageToPercent2S(float v)
+int SensorService::voltageToPercent2S(float v)
 {
     if (v >= 8.40f)
         return 100;
@@ -244,8 +246,18 @@ int voltageToPercent2S(float v)
 
 void SensorService::updateBatteryPercentage()
 {
-    float vBat = readBatteryVoltage();
-    battersPercentage = voltageToPercent2S(vBat);
+    static float smoothVolts = -1.0f;
+    float rawVolts = readBatteryVoltage();
+
+    if (rawVolts < 5.0f || rawVolts > 9.0f)
+        return;
+
+    if (smoothVolts < 0.0f)
+        smoothVolts = rawVolts;
+    else
+        smoothVolts = (0.15f * rawVolts) + (0.85f * smoothVolts);
+
+    battersPercentage = voltageToPercent2S(smoothVolts);
 }
 
 void SensorService::update()
@@ -256,6 +268,13 @@ void SensorService::update()
     }
 
     updateLDR();
+
+    static uint32_t lastBatMs = 0;
+    if (millis() - lastBatMs >= 1000)
+    {
+        lastBatMs = millis();
+        updateBatteryPercentage();
+    }
 }
 
 float SensorService::getPitch()

@@ -1,13 +1,12 @@
 #include "display_manager.h"
-#include <WiFi.h>
 #include <math.h>
 
 // 1 = ใช้ข้อมูลจำลอง (แบต 78%) ตั้งเป็น 0 เมื่อต่อเซ็นเซอร์จริง
-#define UI_DEMO_MODE 1
+#define UI_DEMO_MODE 0
 
 static const uint32_t MEASURE_MS = 3000; // เวลาโหลดของโหมด Lock
-static const float BATT_EMPTY_V = 3.3f;  // ปรับตามแบตจริง
-static const float BATT_FULL_V = 4.2f;
+static const float BATT_EMPTY_V = 6.4f;  // 2S LiPo empty
+static const float BATT_FULL_V = 8.4f;   // 2S LiPo full
 
 // ---------- คำนวณระยะจริงจาก ControlPacket ของ Transmitter ----------
 struct Measurement
@@ -16,16 +15,18 @@ struct Measurement
     float direct_cm, vert_cm, horiz_cm, angle_deg;
 };
 
-static Measurement fromRemotePacket(const ControlPacket &remote)
+static Measurement fromRemotePacket(const ControlPacket &remote, const LocalSensorsData &local)
 {
     Measurement m{false, 0.0f, 0.0f, 0.0f, 0.0f};
-    if (!remote.cvDetected || remote.distance <= 0.0f)
+    if (!remote.cvDetected || remote.distance <= 20.0f)
         return m;
 
     // ControlPacket.distance ส่งมาเป็น mm -> แปลงเป็น cm
     m.valid = true;
     m.direct_cm = remote.distance / 10.0f;
-    m.angle_deg = remote.pitchDeg;
+
+    // ใช้มุม pitch จาก Transmitter ถ้ามีค่า ไม่งั้นใช้ค่าจาก MPU6050 ของ Receiver
+    m.angle_deg = (fabsf(remote.pitchDeg) > 0.05f) ? remote.pitchDeg : local.pitch_deg;
 
     float rad = m.angle_deg * (PI / 180.0f);
     m.horiz_cm = m.direct_cm * cosf(rad);
@@ -85,12 +86,23 @@ static int batteryPercent(float v)
     (void)v;
     return 78;
 #else
-    float p = (v - BATT_EMPTY_V) / (BATT_FULL_V - BATT_EMPTY_V) * 100.0f;
-    if (p < 0)
-        p = 0;
-    if (p > 100)
-        p = 100;
-    return (int)p;
+    if (v >= 8.40f)
+        return 100;
+    if (v <= 6.40f)
+        return 0;
+
+    constexpr float volts[] = {6.40f, 6.80f, 7.20f, 7.40f, 7.55f, 7.70f, 7.85f, 8.05f, 8.25f, 8.40f};
+    constexpr int pcts[] = {0, 5, 15, 25, 40, 55, 70, 85, 95, 100};
+
+    for (int i = 0; i < 9; i++)
+    {
+        if (v <= volts[i + 1])
+        {
+            float t = (v - volts[i]) / (volts[i + 1] - volts[i]);
+            return pcts[i] + (int)roundf(t * (pcts[i + 1] - pcts[i]));
+        }
+    }
+    return 100;
 #endif
 }
 
@@ -105,14 +117,15 @@ static void drawBattery(Adafruit_GFX &d, int pct)
     d.print("%");
 }
 
-// ---------- แถบแท็บ ----------
+// ---------- แถบแท็บ (เหลือ 2 แท็บ: LOCK และ SET) ----------
 static void drawTabBar(Adafruit_GFX &d, ScreenMode mode, int pct)
 {
-    const char *names[3] = {"LOCK", "FREE", "SET"};
-    const int xs[3] = {0, 31, 62};
-    const int ws[3] = {30, 30, 24};
-    const int tx[3] = {3, 3, 3};
-    for (int i = 0; i < 3; i++)
+    const char *names[2] = {"LOCK", "SET"};
+    const int xs[2] = {0, 42};
+    const int ws[2] = {40, 40};
+    const int tx[2] = {8, 11};
+
+    for (int i = 0; i < 2; i++)
     {
         if (i == (int)mode)
         {
@@ -221,6 +234,9 @@ DisplayManager::DisplayManager()
       current_view(VIEW_DESC),
       current_setting(SETTING_SOUND),
       editing(false),
+      data_locked(false),
+      data_sent(false),
+      send_requested(false),
       measure_start_ms(0) {}
 
 bool DisplayManager::init()
@@ -252,7 +268,7 @@ void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig &config)
         }
         else if (current_view == VIEW_DESC)
         {
-            current_mode = (ScreenMode)(((int)current_mode + dir + 3) % 3);
+            current_mode = (ScreenMode)(((int)current_mode + dir + MODE_COUNT) % MODE_COUNT);
             editing = false;
         }
         break;
@@ -280,7 +296,16 @@ void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig &config)
         else if (current_view == VIEW_DESC)
         {
             current_view = VIEW_LIVE_DATA;
+            data_locked = false;
+            data_sent = false;
+            send_requested = false;
             measure_start_ms = millis();
+        }
+        else if (current_view == VIEW_LIVE_DATA && data_locked)
+        {
+            // กด ENTER ซ้ำหลังล็อกค่าเสร็จแล้ว -> สั่งส่งข้อมูลไป Blynk
+            send_requested = true;
+            data_sent = true;
         }
         break;
 
@@ -295,6 +320,9 @@ void DisplayManager::handleInput(ButtonEvent event, ReceiverConfig &config)
         else
         {
             current_view = VIEW_DESC;
+            data_locked = false;
+            data_sent = false;
+            send_requested = false;
         }
         break;
 
@@ -310,27 +338,29 @@ void DisplayManager::render(const ControlPacket &remote,
     display.clearDisplay();
     display.setTextSize(1);
     display.setTextColor(SH110X_WHITE);
-    drawTabBar(display, current_mode, batteryPercent(local.battery_voltage));
+
+    int pct = (local.battery_percent > 0) ? local.battery_percent : batteryPercent(local.battery_voltage);
+    drawTabBar(display, current_mode, pct);
 
     switch (current_mode)
     {
     case MODE_LOCK_POSITION:
-        drawLockScreen(remote, config);
-        break;
-    case MODE_FREE_ROAM:
-        drawFreeRoamScreen(remote, config);
+        drawLockScreen(remote, local, config);
         break;
     case MODE_SETTINGS:
         drawSettingsScreen(local, config);
+        break;
+    default:
         break;
     }
     display.display();
 }
 
-void DisplayManager::drawLockScreen(const ControlPacket &remote, const ReceiverConfig &config)
+void DisplayManager::drawLockScreen(const ControlPacket &remote, const LocalSensorsData &local, const ReceiverConfig &config)
 {
     if (current_view == VIEW_DESC)
     {
+        data_locked = false;
         display.setCursor(0, 16);
         display.print("Lock Position");
         display.setCursor(0, 28);
@@ -342,53 +372,29 @@ void DisplayManager::drawLockScreen(const ControlPacket &remote, const ReceiverC
         return;
     }
 
-    Measurement m = fromRemotePacket(remote);
-    if (!m.valid)
+    Measurement m = fromRemotePacket(remote, local);
+
+    if (!local.laser_hit || !m.valid)
     {
-        // รอจนกว่า OpenCV จะล็อกเป้าสำเร็จก่อนเริ่มนับเวลาโหลด
-        measure_start_ms = millis();
-        drawLoading(display, 0, "Aligning...");
+        data_locked = false;
+        uint32_t elapsed = (millis() - measure_start_ms) % MEASURE_MS;
+        drawLoading(display, elapsed, m.valid ? "Aligning Laser..." : "Searching...");
         return;
     }
 
-    uint32_t elapsed = millis() - measure_start_ms;
-    if (elapsed < MEASURE_MS)
-    {
-        drawLoading(display, elapsed, "Measuring...");
-    }
-    else
-    {
-        drawResults(display, m, config.unit_system, "[CANCEL] Back");
-    }
-}
-
-void DisplayManager::drawFreeRoamScreen(const ControlPacket &remote, const ReceiverConfig &config)
-{
-    if (current_view == VIEW_DESC)
-    {
-        display.setCursor(0, 16);
-        display.print("Free Roam");
-        display.setCursor(0, 28);
-        display.print("Receiver follows the");
-        display.setCursor(0, 38);
-        display.print("transmitter live");
-        display.setCursor(0, 55);
-        display.print("[ENTER] Start");
-        return;
-    }
-
-    drawResults(display, fromRemotePacket(remote),
-                config.unit_system, "LIVE        [CANCEL] Stop");
+    data_locked = true;
+    const char *footer = data_sent ? "SENT!   [CANCEL] Back" : "[ENTER]Send [ESC]Back";
+    drawResults(display, m, config.unit_system, footer);
 }
 
 void DisplayManager::drawSettingsScreen(const LocalSensorsData &local, const ReceiverConfig &config)
 {
     (void)local;
-    const SettingItem items[3] = {SETTING_SOUND, SETTING_METRIC_UNIT, SETTING_WIFI_CONFIG};
+    const SettingItem items[2] = {SETTING_SOUND, SETTING_METRIC_UNIT};
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 2; i++)
     {
-        int y = 16 + i * 12;
+        int y = 18 + i * 14;
         bool sel = (items[i] == current_setting);
         bool ed = sel && editing;
         uint16_t fg = ed ? SH110X_BLACK : SH110X_WHITE;
@@ -415,10 +421,6 @@ void DisplayManager::drawSettingsScreen(const LocalSensorsData &local, const Rec
         case SETTING_METRIC_UNIT:
             display.print("Unit: ");
             display.print(unitName(config.unit_system));
-            break;
-        case SETTING_WIFI_CONFIG:
-            display.print("WiFi: ");
-            display.print(WiFi.status() == WL_CONNECTED ? "Connected" : "Off");
             break;
         default:
             break;

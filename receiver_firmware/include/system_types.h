@@ -4,8 +4,8 @@
 enum ScreenMode
 {
     MODE_LOCK_POSITION,
-    MODE_FREE_ROAM,
-    MODE_SETTINGS
+    MODE_SETTINGS,
+    MODE_COUNT
 };
 
 enum ViewState
@@ -19,7 +19,6 @@ enum SettingItem
     SETTING_SOUND,
     SETTING_BATTERY,
     SETTING_METRIC_UNIT,
-    SETTING_WIFI_CONFIG,
     SETTING_COUNT
 };
 
@@ -46,7 +45,7 @@ enum ButtonEvent
 
 struct __attribute__((packed)) TelemetryPacket
 {
-    uint8_t cmd;      // 0 = HALT (Reset home), 1 = START_FIXED, 2 = START_FREE
+    uint8_t cmd;      // 0 = HALT (Reset home), 1 = START_FIXED
     uint8_t unitMode; // 0 = mm, 1 = cm, 2 = inch
     bool motorSweep;  // true = User swept mode
     float pitchDeg;
@@ -64,4 +63,13 @@ struct __attribute__((packed)) ControlPacket
     float yawSkew;
     float tiltAngle;
     float panAngle;
+};
+
+struct LocalSensorsData
+{
+    float battery_voltage;
+    int battery_percent;
+    float pitch_deg;
+    float roll_deg;
+    bool laser_hit;
 };

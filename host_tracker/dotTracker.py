@@ -47,6 +47,7 @@ class MinimalTracker:
 
     def _is_valid_quad(self, pts: list, enhanced_gray) -> tuple[bool, float, dict, str]:
         p0, p1, p2, p3 = self._order_quad_anchored(pts)
+        ordered = [p0, p1, p2, p3]
 
         sides = [
             math.hypot(p1["x"] - p0["x"], p1["y"] - p0["y"]),
@@ -61,27 +62,45 @@ class MinimalTracker:
         aspect = max_s / max(min_s, 1e-5)
         r_over_s = max(p["r"] for p in pts) / max(min_s, 1e-5)
 
-        if not (5.0 <= min_s <= 320.0) or min(d1, d2) < 8.0:
+        if not (12.0 <= min_s <= 300.0) or min(d1, d2) < 16.0:
             return False, float("inf"), {}, f"min_s={min_s:.1f}"
-        if not (0.45 <= sides[0] / max(sides[2], 1e-5) <= 2.20):
+        if not (0.65 <= sides[0] / max(sides[2], 1e-5) <= 1.54):
             return False, float("inf"), {}, "opp_side_02"
-        if not (0.45 <= sides[1] / max(sides[3], 1e-5) <= 2.20):
+        if not (0.65 <= sides[1] / max(sides[3], 1e-5) <= 1.54):
             return False, float("inf"), {}, "opp_side_13"
-        if aspect > 1.75 or not (0.65 <= d1 / max(d2, 1e-5) <= 1.54):
+        if aspect > 1.40 or not (0.82 <= d1 / max(d2, 1e-5) <= 1.22):
             return False, float("inf"), {}, f"aspect={aspect:.2f}"
-        if not (0.045 <= r_over_s <= 0.45):
+        if not (0.06 <= r_over_s <= 0.22):
             return False, float("inf"), {}, f"r/s={r_over_s:.3f}"
 
+        # Check all 4 interior corner angles (must be between 65° and 115°)
+        for i in range(4):
+            prev_p = ordered[(i - 1) % 4]
+            curr_p = ordered[i]
+            next_p = ordered[(i + 1) % 4]
+            v1x, v1y = prev_p["x"] - curr_p["x"], prev_p["y"] - curr_p["y"]
+            v2x, v2y = next_p["x"] - curr_p["x"], next_p["y"] - curr_p["y"]
+            denom = max(math.hypot(v1x, v1y) * math.hypot(v2x, v2y), 1e-5)
+            cos_ang = np.clip((v1x * v2x + v1y * v2y) / denom, -1.0, 1.0)
+            deg = math.degrees(math.acos(cos_ang))
+            if not (65.0 <= deg <= 115.0):
+                return False, float("inf"), {}, f"corner={deg:.0f}deg"
+
+        # Check interior plate brightness & uniformity (reject textured backgrounds)
         h, w = enhanced_gray.shape
         qcx_f = sum(p["x"] for p in pts) / 4.0
         qcy_f = sum(p["y"] for p in pts) / 4.0
-        qcx = int(np.clip(qcx_f, 2, w - 3))
-        qcy = int(np.clip(qcy_f, 2, h - 3))
-        plate_lum = float(np.mean(enhanced_gray[qcy - 2:qcy + 3, qcx - 2:qcx + 3]))
+        half_box = max(3, int(min_s * 0.22))
+        x1 = int(np.clip(qcx_f - half_box, 0, w - 1))
+        x2 = int(np.clip(qcx_f + half_box + 1, 1, w))
+        y1 = int(np.clip(qcy_f - half_box, 0, h - 1))
+        y2 = int(np.clip(qcy_f + half_box + 1, 1, h))
+        patch = enhanced_gray[y1:y2, x1:x2]
+        plate_lum = float(np.mean(patch))
+        plate_std = float(np.std(patch))
 
-        # Lowered from 115.0 -> 45.0 so darker new camera streams (lum=68..81) pass cleanly
-        if plate_lum < 45.0:
-            return False, float("inf"), {}, f"lum={plate_lum:.0f}"
+        if plate_lum < 95.0 or plate_std > 28.0:
+            return False, float("inf"), {}, f"lum={plate_lum:.0f}/std={plate_std:.0f}"
 
         metrics = {
             "quad_cx": round(qcx_f, 1),
@@ -106,7 +125,9 @@ class MinimalTracker:
             return False, 0.0
         center_val = float(enhanced_gray[int(np.clip(cy, 0, h - 1)), int(np.clip(cx, 0, w - 1))])
         contrast = float(np.mean(samples) - center_val)
-        return (contrast > 22.0 and center_val < 170.0), contrast
+        return (contrast > 38.0 and center_val < 165.0), contrast
+
+        
 
     def extract(self, frame):
         """Returns (detected, err_x_deg, err_y_deg, yaw_skew, debug_frame, log_row)."""
@@ -137,13 +158,14 @@ class MinimalTracker:
                 drop_circ += 1
                 continue
             circ = 4 * np.pi * area / (perim * perim)
-            if circ < 0.48:
+            # Inside extract() contour loop:
+            if circ < 0.68:
                 drop_circ += 1
                 continue
             _, radius = cv2.minEnclosingCircle(cnt)
             fill = area / max(np.pi * radius * radius, 1e-5)
-            if not (1.0 <= radius <= 45.0) or fill < 0.48:
-                drop_circ += 1
+            if not (1.5 <= radius <= 35.0) or fill < 0.68:
+                drop_circ += 1  
                 continue
             M = cv2.moments(cnt)
             if M["m00"] == 0:
@@ -184,13 +206,13 @@ class MinimalTracker:
             ratio_second = group[0]["area"] / max(group[1]["area"], 1e-5)
             ratio_small = max(small_areas) / max(min(small_areas), 1e-5)
 
-            if not (1.12 <= ratio_big <= 12.0):
+            if not (1.22 <= ratio_big <= 2.60):
                 last_reject = f"big_ratio={ratio_big:.2f}"
                 continue
-            if ratio_second < 1.06:
+            if ratio_second < 1.15:
                 last_reject = f"2nd_ratio={ratio_second:.2f}"
                 continue
-            if ratio_small > 4.50:
+            if ratio_small > 1.45:
                 last_reject = f"small_spread={ratio_small:.2f}"
                 continue
 
@@ -222,16 +244,16 @@ class MinimalTracker:
                 last_reject = reason
 
         if best_group is not None:
-            self.confirm_frames += 1
+            self.confirm_frames = min(self.confirm_frames + 1, 4)
             self.miss_frames = 0
-            if self.confirm_frames >= 2:
+            if self.confirm_frames >= 1:
                 self.last_valid_group = best_group
                 self.last_metrics = best_metrics
                 self.prev_quad_center = (best_metrics["quad_cx"], best_metrics["quad_cy"])
         else:
-            self.confirm_frames = 0
+            self.confirm_frames = max(0, self.confirm_frames - 1)
             self.miss_frames += 1
-            if self.miss_frames > 6:
+            if self.miss_frames > 3:
                 self.last_valid_group = None
                 self.prev_quad_center = None
                 self.prev_big_pos = None
